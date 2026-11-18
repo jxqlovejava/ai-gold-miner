@@ -1132,7 +1132,11 @@ class EventCalendar:
         if not updated_events:
             return
 
-        # 读取文件已有的 (name, naive_time) 集合，避免重复追加
+        # 读取文件已有的 (name, UTC瞬时) 集合，避免重复追加。
+        # 必须按瞬时(UTC)而非美东墙上时间比对：文件里可能存在 DST 偏移写错的行
+        # (如 11 月事件写成 -04:00 而非 EST -05:00)，此时 astimezone(ET) 会把同一
+        # 瞬时归一到 04:00，而原行 strftime 仍是 05:00 → key 不等 → 追加重复行，
+        # 导致事件永远停在「已发布未同步」待查态 (2026-11-18 ZEW 事故)。
         try:
             with open(self._data_path, encoding="utf-8") as f:
                 existing_lines = [line.strip() for line in f if line.strip()]
@@ -1144,17 +1148,19 @@ class EventCalendar:
             try:
                 data = json.loads(line)
                 dt = _parse_et_datetime(data["scheduled_at"])
-                existing_keys.add((data["name"], dt.strftime("%Y-%m-%dT%H:%M:%S")))
+                existing_keys.add(
+                    (data["name"], dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S"))
+                )
             except (json.JSONDecodeError, KeyError, ValueError):
                 continue
 
         try:
             with open(self._data_path, "a", encoding="utf-8") as f:
                 for event in updated_events:
-                    et_dt = event.scheduled_at.astimezone(
-                        _et_offset(event.scheduled_at)
+                    key = (
+                        event.name,
+                        event.scheduled_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S"),
                     )
-                    key = (event.name, et_dt.strftime("%Y-%m-%dT%H:%M:%S"))
                     if key not in existing_keys:
                         f.write(
                             json.dumps(self._to_dict(event), ensure_ascii=False)
