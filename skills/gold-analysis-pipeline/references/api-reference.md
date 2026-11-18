@@ -78,7 +78,7 @@ cal.update_event_result(
     actual="最新结果",                             # str
     forecast=None,                                # str | None
     previous=None,                                # str | None
-    source_verified=None,                         # str | None
+    source_verified=True,                          # bool - True 则写 source_verified_at 时间戳(验证来源写进 actual 文本)
     gold_bias="bullish",                          # "bullish"|"bearish"|"neutral" - 必填
 )
 
