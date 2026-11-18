@@ -31,6 +31,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = PROJECT_ROOT / "data" / "output"
 PRIVATE_DIR = PROJECT_ROOT / "data" / "private"
 
+# 显式注入 <root>/src 到 sys.path：quick_scan.sh 以 `python3 scripts/assemble_report.py`
+# 调用时不带 PYTHONPATH，导致下方 `from gold_miner.incremental.judge import ...` 抛
+# ModuleNotFoundError，增量判断基准静默不刷新（2026-11-18 修复，同 Hermes wrapper 教训）。
+_SRC = str(PROJECT_ROOT / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+
 # ═══════════════════════════════════════════════════════════════
 # scan_report 板块提取
 # ═══════════════════════════════════════════════════════════════
