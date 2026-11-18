@@ -1,9 +1,9 @@
 {
-  "timestamp": "2026-11-05T12:25:04.857857+08:00",
-  "current_price": 889.0,
-  "bull_dims": 1,
+  "timestamp": "2026-11-18T11:15:59.544666+08:00",
+  "current_price": 816.1,
+  "bull_dims": 2,
   "bear_dims": 0,
-  "dispute_dims": 2,
-  "insufficient_dims": 4,
-  "direction_clarity": "mixed"
+  "dispute_dims": 0,
+  "insufficient_dims": 5,
+  "direction_clarity": "bullish"
 }
