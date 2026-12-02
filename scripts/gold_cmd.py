@@ -152,7 +152,8 @@ def cmd_quote() -> str:
     if quotes:
         for q in quotes:
             arrow = "🟢" if q.change_pct >= 0 else "🔴"
-            lines.append(f"{arrow} **{q.symbol}** ¥{q.price:.2f} ({q.change_pct:+.2f}%) · {q.source}")
+            unit = "$" if q.currency == "USD" else "¥"
+            lines.append(f"{arrow} **{q.symbol}** {unit}{q.price:.2f} ({q.change_pct:+.2f}%) · {q.source}")
     elif jd_price:
         lines.append(f"💰 积存金 ¥{jd_price:.2f}/克")
     else:
