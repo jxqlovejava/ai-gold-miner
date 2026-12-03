@@ -358,14 +358,18 @@ class EventCalendar:
                     evs.append(candidate)
 
         # ---- NFP (每月第一个周五) ----
-        # 初请失业金复用 EventType.NFP（周频），不能占据月度非农槽位：
-        # 补查初请结果会被 _persist_programmatic_updates 持久化进 JSONL，
-        # 若按 (nfp, month) 裸去重会挤掉该月真正的非农事件（2026-09-03 事故：
-        # 9/3 初请持久化后 9/4 非农消失）。槽位判断须排除初请类事件。
+        # 多个就业类事件复用 EventType.NFP（初请=周频、ADP=私营就业），它们都
+        # 不能占据「当月非农」槽位，否则该月真正的非农事件被静默挤掉。
+        # 槽位判据因此用正向白名单「名称含『非农』」，而不是逐个排除：
+        #   2026-09-03 事故：9/3 初请补查持久化后，9/4 非农消失；
+        #   2026-12-03 事故：手工补录 ADP就业数据(11月)（type=nfp）后，
+        #   12 月非直接从 get_upcoming(14) 与报告「未来14天事件」中消失——
+        #   漏掉的恰是当期影响最高、r004 要求提前调整的数据点。
+        # 逐个排除的写法已被证明追不上新入口，改为正向匹配。
         nfp_months = {
             e.scheduled_at.month
             for e in events
-            if e.event_type.value == "nfp" and "初请" not in e.name
+            if e.event_type.value == "nfp" and "非农" in e.name
         }
         nfp_missing = set(range(1, 13)) - nfp_months
         if nfp_missing:

@@ -174,6 +174,78 @@ class TestEventCalendar2026:
         assert len(sep_nfp) == 1
         assert sep_nfp[0].impact == EventImpact.HIGH
 
+    # --- NFP 槽位不被 ADP 等其他就业事件挤占 (2026-12-03 事故回归) ---
+
+    def test_adp_does_not_displace_nfp(self):
+        """ADP 等复用 EventType.NFP 的就业事件，不得占据「当月非农」槽位.
+
+        事故: 手工补录 ADP就业数据(11月)（type=nfp、名称不含"初请"）后，
+        12 月非农被 _supplement_missing_categories 判定为"该月已有 nfp"而跳过生成，
+        直接从 get_upcoming(14) 与报告「未来14天事件」表中消失——漏掉的恰是
+        当期影响最高、r004 要求提前调整的数据点。
+        判据已改为正向白名单（名称含「非农」），本测试锁定该行为。
+        """
+        from datetime import timedelta, timezone
+
+        from gold_miner.data.calendar import CalendarEvent, EventType
+
+        adp = CalendarEvent(
+            name="ADP就业数据(11月)",
+            event_type=EventType.NFP,
+            scheduled_at=datetime(
+                2026, 12, 2, 8, 15, tzinfo=timezone(timedelta(hours=-5))
+            ),
+            impact=EventImpact.HIGH,
+            source="ADP",
+        )
+        events = [adp]
+        EventCalendar._supplement_missing_categories(events, 2026)
+
+        dec_nfp = [
+            e
+            for e in events
+            if e.event_type.value == "nfp"
+            and "非农" in e.name
+            and e.scheduled_at.month == 12
+        ]
+        assert len(dec_nfp) == 1, "ADP(type=nfp) 挤掉了 12 月非农事件"
+        # 2026-12-04 是 12 月第一个周五
+        assert dec_nfp[0].scheduled_at.day == 4
+        assert dec_nfp[0].impact == EventImpact.HIGH
+
+    def test_nfp_slot_ignores_claims_and_adp_but_keeps_report(self):
+        """槽位判据：初请/ADP 不占位，但已手工维护的非农记录仍算占位."""
+        from datetime import timedelta, timezone
+
+        from gold_miner.data.calendar import CalendarEvent, EventType
+
+        tz = timezone(timedelta(hours=-5))
+
+        def mk(name: str, month: int) -> CalendarEvent:
+            return CalendarEvent(
+                name=name,
+                event_type=EventType.NFP,
+                scheduled_at=datetime(2026, month, 4, 8, 30, tzinfo=tz),
+                impact=EventImpact.HIGH,
+            )
+
+        for noise in ("初请失业金人数", "ADP就业数据(11月)"):
+            events = [mk(noise, 7)]
+            EventCalendar._supplement_missing_categories(events, 2026)
+            july = [
+                e for e in events
+                if "非农" in e.name and e.scheduled_at.month == 7
+            ]
+            assert len(july) == 1, f"{noise} 仍挤掉了 7 月非农"
+
+        events = [mk("美国7月非农就业报告", 7)]
+        EventCalendar._supplement_missing_categories(events, 2026)
+        july = [
+            e for e in events
+            if "非农" in e.name and e.scheduled_at.month == 7
+        ]
+        assert len(july) == 1, "已手工维护的非农记录被重复生成"
+
     # --- 本周事件查询 ---
 
     def test_get_upcoming_finds_this_week(self):
