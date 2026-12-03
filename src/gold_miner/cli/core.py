@@ -26,6 +26,7 @@ _LAZY_COMMANDS: dict[str, str] = {
     "run_report": ".report",
     "run_scan": ".scan",
     "run_scenario": ".scenario",
+    "run_trade": ".trade",
     "run_findings": ".tracking",
     "run_review": ".tracking",
     "run_track": ".tracking",
@@ -72,7 +73,7 @@ def main() -> None:
             "scan", "prepare", "quote", "backtest", "journal", "proxy-install",
             "track", "review", "findings", "analyze", "scenario", "doctrine", "daemon",
             "verify", "report", "advisor", "doctor", "setup", "web",
-            "longterm", "record", "incremental",
+            "longterm", "record", "trade", "incremental",
         ],
         help="命令",
     )
@@ -227,3 +228,5 @@ def main() -> None:
         _resolve("run_longterm")(args)
     elif args.command == "record":
         _resolve("run_record")(args)
+    elif args.command == "trade":
+        _resolve("run_trade")(args)
