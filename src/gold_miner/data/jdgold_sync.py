@@ -131,8 +131,10 @@ def sync_conditional_orders(orders_data: Any) -> dict:
         by_key.setdefault(k, o)
 
     seq = 0
+    errors: list[str] = []
     for bank_code, bank_resp in orders_data.items():
         if not isinstance(bank_resp, dict) or bank_resp.get("__error__"):
+            errors.append(f"{bank_code}: {str((bank_resp or {}).get('__error__'))[:60]}")
             continue
         for item in _extract_order_list(bank_resp):
             norm = _normalize_jd_order(item, str(bank_code))
@@ -163,7 +165,7 @@ def sync_conditional_orders(orders_data: Any) -> dict:
         encoding="utf-8",
     )
     active = sum(1 for o in existing if o.get("status") == "active")
-    return {"total": len(existing), "active": active, "synced": seq}
+    return {"total": len(existing), "active": active, "synced": seq, "errors": errors}
 
 
 def _gen_id(prefix: str, seq: int) -> str:
@@ -351,9 +353,24 @@ def run_all_sync() -> str:
     lines.append("")
 
     # 1) 条件单
+    # ⚠️ 不能传 "all": query_conditional_orders.py 的 --status 是**数字状态码**（默认 "1"），
+    # 传给 BFF 后报 `NumberFormatException: For input string: "all"`，四家银行全部返回
+    # __error__ → sync_conditional_orders 静默跳过 → 曾被报成「✅ 对账 0 条」的假绿
+    # （2026-12-04 发现）。状态码含义见 _JD_STATUS_MAP: 1=进行中 2=已触发 3/4/5=已撤销类。
+    # 本对账只关心「当前还有哪些单挂着」→ 查 status=1；历史终态需人工按码补查。
     try:
-        stats = sync_conditional_orders(fetch_conditional_orders("all"))
-        lines.append(f"✅ 条件单: 对账 {stats['synced']} 条, 账本共 {stats['total']} 条 (active {stats['active']})")
+        stats = sync_conditional_orders(fetch_conditional_orders("1"))
+        errs = stats.get("errors") or []
+        if errs and not stats["synced"]:
+            lines.append(
+                f"❌ 条件单: 四行全部查询失败, 账本未更新 (假绿防护) — {errs[0]}"
+            )
+        else:
+            note = f"，{len(errs)} 家银行查询失败已跳过" if errs else ""
+            lines.append(
+                f"✅ 条件单(进行中): 对账 {stats['synced']} 条, 账本共 {stats['total']} 条 "
+                f"(active {stats['active']}){note}"
+            )
     except Exception as e:
         logger.warning(f"条件单对账失败: {e}")
         lines.append(f"⚠️ 条件单对账失败 (保留旧账本): {e}")

@@ -398,6 +398,79 @@ def _run_show() -> None:
                   f"@ {r.get('price')}{tail} | {r.get('rule', '')}")
 
 
+def _run_reprice(args: argparse.Namespace) -> None:
+    """对账后收尾: 按 avg_cost 重算派生风控线 + 校验 split 之和是否等于 grams.
+
+    存在的理由: `jdgold_sync.sync_holdings` 只回写 grams/avg_cost，**不动三条派生线、
+    不动 split**（其 docstring 明说「保留 hard_stop/warn_line/secondary_stop/split」）。
+    于是「登录对账把成本改了 950.02→928.03」之后，YAML 里的 hard_stop 仍是按旧成本
+    算的 665.01 —— 与 2026-09-17 risk_lines 事故同一形态（派生值落后于真相源）。
+    读路径有 apply_derived_risk_lines 兜底，但账本本身仍写着错数字，人工核对会误判。
+    """
+    state = _load()
+    pos, ratios = state["pos"], state["ratios"]
+    grams = float(pos.get("grams") or 0.0)
+    avg_cost = float(pos.get("avg_cost") or 0.0)
+    fee_pct = float(pos.get("sell_fee_pct") or 0.0)
+    split = pos.get("split") or {}
+    core = float(split.get("core") or 0.0)
+    tactical = float(split.get("tactical") or 0.0)
+    derived = derive_risk_lines(avg_cost, ratios)
+    price = _live_price(args.bank) or 0.0
+
+    stale = [
+        f"{k}: YAML {float(pos.get(k) or 0):.2f} → 应为 {v:.2f}"
+        for k, v in derived.items()
+        if abs(float(pos.get(k) or 0) - v) > 0.011
+    ]
+    pool_sum = round(core + tactical, 4)
+    drift = round(grams - pool_sum, 4)
+
+    print(f"\n🔧 对账收尾 · 派生线与拆池校验 {'（DRY-RUN 未写入）' if args.dry_run else ''}")
+    print(f"   持仓 {grams:.4f}g @ 成本 ¥{avg_cost:.2f}"
+          + (f" ｜ 现价 ¥{price:.2f} ｜ 敞口 {grams * price / state['total_funds'] * 100:.1f}%" if price else ""))
+    if fee_pct < 100:
+        print(f"   净保本价 ¥{avg_cost / (1 - fee_pct / 100):.2f}（r032）")
+    print("   派生风控线（由 avg_cost 驱动）:")
+    if stale:
+        for s in stale:
+            print(f"     ⚠️ 漂移 {s}")
+    else:
+        print("     ✅ 无漂移")
+    for k in ("hard_stop", "warn_line", "secondary_stop"):
+        print(f"     {k}: {derived[k]:.2f}")
+    print(f"   拆池: 核心 {core:.4f} + 机动 {tactical:.4f} = {pool_sum:.4f} vs grams {grams:.4f}")
+    if abs(drift) > 0.0001:
+        print(f"   ❌ split 之和与实际持仓差 {drift:+.4f}g —— 对账发现的成交未归池")
+        if not args.fix_split:
+            print("      加 --fix-split 把差额计入机动池（波段执行池），或手工指定")
+            return
+        tactical = round(tactical + drift, 4)
+        if tactical < 0:
+            logger.error(f"差额计入机动池后为负（{tactical:.4f}g），需人工指定归池")
+            sys.exit(1)
+        print(f"      → 机动池修正为 {tactical:.4f}g（差额来自未登记的已实现成交）")
+    else:
+        print("   ✅ 拆池与持仓一致")
+        if stale and args.dry_run:
+            return
+
+    if not stale and abs(drift) <= 0.0001:
+        print("\n✅ 无需写入")
+        return
+    if args.dry_run:
+        return
+
+    text = _PORTFOLIO_PATH.read_text(encoding="utf-8")
+    new = text
+    for name, value in derived.items():
+        new = _set_number(new, name, float(value), indent=4, decimals=2)
+    new = _set_number(new, "tactical", tactical, indent=6, decimals=4)
+    _PORTFOLIO_PATH.write_text(new, encoding="utf-8")
+    print(f"\n✅ 已写回 {_PORTFOLIO_PATH.name}（三条派生线 + split.tactical）")
+    print("   ℹ️ 行尾注释仍写着旧成本，注释由人工维护；如需一并更正请说明")
+
+
 def run_trade(args: argparse.Namespace) -> None:
     """`gold-miner trade <action> ...` — 用自己的 parser 解析 sys.argv."""
     parser = argparse.ArgumentParser(prog="gold-miner trade", description=__doc__)
@@ -415,6 +488,14 @@ def run_trade(args: argparse.Namespace) -> None:
         p.add_argument("--note", default="", help="备注")
         p.add_argument("--dry-run", action="store_true", help="只预览不写入")
 
+    p_re = sub.add_parser(
+        "reprice",
+        help="对账后收尾: 按 avg_cost 重算派生风控线 + 校验/修正 split 之和",
+    )
+    p_re.add_argument("--bank", default="MS", help="积存金银行代码（默认 MS 民生）")
+    p_re.add_argument("--fix-split", action="store_true", help="把拆池差额计入机动池")
+    p_re.add_argument("--dry-run", action="store_true", help="只预览不写入")
+
     sub.add_parser("show", help="持仓摘要 + 派生风控线 + r036 护栏状态")
 
     try:
@@ -428,6 +509,8 @@ def run_trade(args: argparse.Namespace) -> None:
         _run_sell(parsed)
     elif parsed.trade_action == "buy":
         _run_buy(parsed)
+    elif parsed.trade_action == "reprice":
+        _run_reprice(parsed)
     elif parsed.trade_action == "show":
         _run_show()
     else:

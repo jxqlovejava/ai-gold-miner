@@ -68,6 +68,57 @@ def test_sync_conditional_orders_failure_keeps_old(sync_paths):
     assert orders_path.read_text(encoding="utf-8") == old
 
 
+def test_sync_conditional_orders_surfaces_bank_errors(sync_paths):
+    """四行全报 __error__ 时必须暴露 errors，不能被算成「对账成功 0 条」的假绿.
+
+    事故 (2026-12-04): fetch_conditional_orders("all") 让京东 BFF 报
+    NumberFormatException（--status 要数字状态码），四行全错 → stats 只报
+    synced=0，run_all_sync 输出「✅ 条件单: 对账 0 条」。
+    """
+    (sync_paths / "conditional_orders.jsonl").write_text(
+        '{"id":"co_001","status":"active","type":"limit_buy","bank":"MS","trigger_price":878.0}\n',
+        encoding="utf-8",
+    )
+    broken = {b: {"__error__": "NumberFormatException: For input string: \"all\""}
+              for b in ("CMBC", "CIB", "CITIC", "CZB")}
+
+    stats = jdgold_sync.sync_conditional_orders(broken)
+
+    assert stats["synced"] == 0
+    assert len(stats["errors"]) == 4, "银行侧报错未被上报"
+
+
+def test_run_all_sync_queries_numeric_status(sync_paths, monkeypatch):
+    """run_all_sync 不得再传 "all"；且全行报错时输出 ❌ 而不是 ✅.
+
+    账本路径由 sync_paths fixture 重定向到 tmp（monkeypatch _orders_path/
+    _portfolio_path），故本测试不会碰真实 data/private/。
+    """
+    from gold_miner.data import jdgold_client
+
+    (sync_paths / "conditional_orders.jsonl").write_text(
+        '{"id":"co_001","status":"active","type":"limit_buy","bank":"MS","trigger_price":878.0}\n',
+        encoding="utf-8",
+    )
+    (sync_paths / "portfolio.yaml").write_text(
+        "positions:\n  gold_jd:\n    grams: 10.0\n    avg_cost: 900.0\n", encoding="utf-8"
+    )
+
+    seen: list[str] = []
+    monkeypatch.setattr(jdgold_client, "check_login",
+                        lambda: (True, {"remaining_human": "8h"}))
+    monkeypatch.setattr(jdgold_client, "fetch_conditional_orders",
+                        lambda status="1": seen.append(status) or {
+                            b: {"__error__": "boom"} for b in ("CMBC", "CIB", "CITIC", "CZB")})
+    monkeypatch.setattr(jdgold_client, "fetch_holdings", lambda: None)
+    monkeypatch.setattr(jdgold_client, "fetch_trade_records", lambda: None)
+
+    report = jdgold_sync.run_all_sync()
+
+    assert seen and "all" not in seen, f"仍在传非法状态码: {seen}"
+    assert "❌ 条件单" in report, report
+
+
 # ── 持仓对账 ────────────────────────────────────────────────────
 
 def test_sync_holdings_updates_grams_avg_preserves_comments(sync_paths):
