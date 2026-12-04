@@ -1,9 +1,9 @@
 {
-  "timestamp": "2026-12-03T19:42:26.073474+08:00",
-  "current_price": 786.0,
-  "bull_dims": 2,
-  "bear_dims": 2,
+  "timestamp": "2026-12-04T09:45:56.136103+08:00",
+  "current_price": 800.12,
+  "bull_dims": 1,
+  "bear_dims": 3,
   "dispute_dims": 0,
   "insufficient_dims": 3,
-  "direction_clarity": "mixed"
+  "direction_clarity": "bearish"
 }
