@@ -1,9 +1,9 @@
 {
-  "timestamp": "2026-12-10T16:01:48.360549+08:00",
+  "timestamp": "2026-12-10T21:45:04.207701+08:00",
   "current_price": 811.99,
   "bull_dims": 2,
-  "bear_dims": 2,
-  "dispute_dims": 1,
-  "insufficient_dims": 2,
-  "direction_clarity": "conflicted"
+  "bear_dims": 1,
+  "dispute_dims": 0,
+  "insufficient_dims": 4,
+  "direction_clarity": "mixed"
 }
