@@ -128,6 +128,14 @@ def main() -> int:
     path = None
     text = None
 
+    # 位置参数即报告路径 —— 旧实现只认 --file，于是 `validate_report_format.py <报告.md>`
+    # 会掉进下面的 hook 分支去 json.load(sys.stdin)；非 tty 且 stdin 未关闭时整条命令
+    # 挂死 (2026-12-10 复现，一次手动校验白耗 3 分钟才被 kill)。
+    if '--file' not in args:
+        positional = [a for a in args if not a.startswith('-')]
+        if positional:
+            args = ['--file', positional[0]]
+
     if '--file' in args:
         idx = args.index('--file')
         if idx + 1 < len(args):
