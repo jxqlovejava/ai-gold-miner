@@ -21,7 +21,8 @@ col1, col2, col3 = st.columns(3)
 with col1:
     try:
         quote = SpotGoldFetcher().fetch_realtime_quote()
-        st.metric("现货黄金", f"{quote.get('domestic_price', 'N/A')}", f"{quote.get('domestic_change_pct', 0):+.2%}")
+        # domestic_change_pct 为百分数 (0.57 = 0.57%), 用 :+.2f}%; 旧写法 :+.2% 会再乘 100
+        st.metric("现货黄金", f"{quote.get('domestic_price', 'N/A')}", f"{quote.get('domestic_change_pct') or 0:+.2f}%")
     except Exception as e:
         st.error(f"现货报价获取失败: {e}")
 

@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 
 from gold_miner.agent.portfolio import PortfolioTracker
+from gold_miner.data.spot_gold import _parse_change_pct
 
 
 @dataclass
@@ -258,7 +259,7 @@ class Briefer:
                     if new_div:
                         price = float(new_div.get_text(strip=True))
                         chg_text = rise_div.get_text(strip=True) if rise_div else "0"
-                        chg = float(chg_text.replace("%", "").replace("+", "")) / 100
+                        chg = _parse_change_pct(chg_text) or 0.0
                         return price, chg
         except Exception:
             pass
@@ -281,6 +282,7 @@ class Briefer:
         try:
             import httpx
             from bs4 import BeautifulSoup
+
             resp = httpx.get("https://www.jinjia.com.cn/gjgold/", timeout=10)
             soup = BeautifulSoup(resp.text, "html.parser")
             for li in soup.find_all("li"):
@@ -291,7 +293,7 @@ class Briefer:
                     if new_div:
                         price = float(new_div.get_text(strip=True))
                         chg_text = rise_div.get_text(strip=True) if rise_div else "0"
-                        chg = float(chg_text.replace("%", "").replace("+", "")) / 100
+                        chg = _parse_change_pct(chg_text) or 0.0
                         return price, chg
         except Exception:
             pass

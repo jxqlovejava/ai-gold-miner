@@ -39,6 +39,20 @@ _WEB_HEADERS = {
 }
 
 
+def _parse_change_pct(change_text: str) -> float | None:
+    """把页面涨跌幅文本 (``"-1.34%"`` / ``"+0.57"``) 解析为**百分数** (→ -1.34).
+
+    单位铁律: 本项目所有 ``change_pct`` 字段一律为**百分数** (0.57 表示 0.57%),
+    与 jdgold 国内口径一致。旧实现这里多除了一次 100, 导致同一份报价里
+    ``domestic_change_pct`` 是百分数而 ``international[].change_pct`` 是小数,
+    且 ``briefer`` 的隔夜 ±1.0% 阈值 (`intl_chg < -1.0`) 永远无法触发。
+    格式化输出请用 ``:+.2f}%``, 不可用 ``:%`` (会再乘 100)。
+    """
+    with contextlib.suppress(ValueError):
+        return float(change_text.replace("%", "").replace("+", ""))
+    return None
+
+
 class SpotGoldFetcher(DataFetcher):
     """现货黄金数据 — 上海金交所 Au99.99 人民币/克.
 
@@ -262,10 +276,7 @@ class SpotGoldFetcher(DataFetcher):
                 try:
                     price = float(price_text)
                     if 300 < price < 1500:
-                        change_pct = None
-                        if change_text:
-                            with contextlib.suppress(ValueError):
-                                change_pct = float(change_text.replace("%", "").replace("+", "")) / 100
+                        change_pct = _parse_change_pct(change_text)
                         return {
                             "symbol": "AU9999 (SGE)",
                             "last_price": price,
@@ -361,10 +372,7 @@ class SpotGoldFetcher(DataFetcher):
                     price = float(price_text)
                     if price <= 0:
                         continue
-                    change_pct = None
-                    if change_text:
-                        with contextlib.suppress(ValueError):
-                            change_pct = float(change_text.replace("%", "").replace("+", "")) / 100
+                    change_pct = _parse_change_pct(change_text)
                     results.append({
                         "name": name,
                         "price": price,
