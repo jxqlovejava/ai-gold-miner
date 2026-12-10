@@ -16,6 +16,9 @@ _ACTION_CN = {
     "stand_aside": "观望",
 }
 
+# 增量方向的中文（与 pipeline/analysis 共用一份，避免两处各写映射漂移）
+DIRECTION_CN = {"long": "做多", "short": "做空", "neutral": "观望"}
+
 
 def _signal_type(position_pct: float, abs_score: float, actionable: bool) -> str:
     """根据最终可执行仓位强度标注信号类型（Kelly/阈值过滤之后）."""
@@ -211,6 +214,22 @@ def resolve_position_state(
     else:
         exec_direction = "neutral"
 
+    def _delta_grams(action: str, frac: float, target_pct: float) -> float | None:
+        """把「幅度」换算成带符号克数（卖出为负、买入为正）。
+
+        必要性：`position_pct` 的**分母随 action 切换** —— reduce/stop 是「占现有持仓」，
+        add 是「占总资产」。旧输出统一叫「建议变动仓位 50%」，读者既不知道是几克、
+        也不知道分母是谁（2026-12-10 用户即因此把「减仓 + 观望」读成自相矛盾）。
+        """
+        if action in ("reduce", "stop"):
+            return -round(grams * min(max(frac, 0.0), 1.0), 4)
+        if action == "add":
+            price = float(current_price or 0.0)
+            if price <= 0 or total_funds <= 0:
+                return None
+            return round(max(target_pct - current_gold_pct, 0.0) * total_funds / price, 4)
+        return 0.0
+
     def _result(
         action: str,
         *,
@@ -232,6 +251,10 @@ def resolve_position_state(
             "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
             "grams": round(grams, 4),
             "avg_cost": round(avg_cost, 4),
+            "current_price": round(float(current_price or 0.0), 4),
+            "delta_grams": _delta_grams(action, position_pct, target_gold_pct),
+            "total_funds": round(total_funds, 2),
+            "confidence": round(confidence, 4),
             "near_hard_stop": near_hard_stop,
             "near_secondary_stop": near_secondary_stop,
             "reason": reason,
@@ -395,3 +418,126 @@ def resolve_position_state(
         target_gold_pct=0.0,
         reason="信号不明确且无持仓，观望",
     )
+
+
+# 动作 → 幅度分母口径（reduce/stop 以「现有持仓」为分母，add 以「总资产」为分母）
+_FRACTION_OF_POSITION = ("reduce", "stop")
+
+
+def describe_position_action(final: dict[str, Any]) -> list[str]:
+    """把持仓决策渲染成「三条轴分开读」的连续文本行（报告 §6 PortfolioManager 板块）.
+
+    旧输出把三条互不相干的轴挤成一行：
+    `→ 持仓动作: 减仓 | 执行方向=观望 | 建议变动仓位 50% | 浮盈亏 -12.5%`
+    读者据此得出「又减仓又观望 = 自相矛盾」。歧义有三层，本函数逐层消除：
+
+    1. **中文「观望」被三个不同字段复用** —— 立场 stance=neutral、增量方向
+       direction=neutral、存量动作 action=stand_aside 全渲染成「观望」。
+    2. **`position_pct` 的分母随 action 切换**（50% 到底是"卖一半"还是"减到五成仓"）。
+    3. **只给比例不给克数**，用户无法换算到自己账户。
+
+    Returns:
+        连续非空行（首行带缩进的 `→ 一句话:`）。`scripts/assemble_report.py::_extract_block`
+        在首个空行即截断板块，且遇 `=` 开头的行会终止 —— 故此处不得插入空行、
+        不得输出以 `=` 开头的行，也不得出现「投资军规」字样（同为终止标记）。
+    """
+    action = str(final.get("action") or "")
+    action_cn = str(final.get("action_cn") or _ACTION_CN.get(action, action or "—"))
+    direction = str(final.get("direction") or "neutral")
+    dir_cn = DIRECTION_CN.get(direction, direction)
+    frac = float(final.get("position_pct") or 0.0)
+    grams = float(final.get("grams") or 0.0)
+    cur = float(final.get("current_gold_pct") or 0.0)
+    tgt = float(final.get("target_gold_pct") or 0.0)
+    pnl = float(final.get("unrealized_pnl_pct") or 0.0)
+    avg_cost = float(final.get("avg_cost") or 0.0)
+    delta = final.get("delta_grams")
+    reason = str((final.get("position_state") or {}).get("reason") or "")
+    sold_g = abs(float(delta)) if delta is not None else None
+    # 优先用决策时的原始价格，缺失才由成本×(1+浮盈亏) 反推（反推会有分位舍入）
+    price = float(final.get("current_price") or 0.0) or (
+        avg_cost * (1.0 + pnl) if avg_cost else 0.0
+    )
+    cuts = action in _FRACTION_OF_POSITION
+    basis_own = "占现有持仓" if cuts else "占总资产"
+    basis_other = "总资产" if cuts else "现有持仓"
+
+    # ① 人话结论：动作 + 已换算克数
+    if action == "stop":
+        head = f"全部清仓离场（约 {grams:.2f}g ≈ ¥{grams * price:,.0f}）—— 硬止损无条件执行，不等反弹、不分批"
+    elif action == "reduce" and sold_g is not None:
+        head = (
+            f"卖掉现有持仓的 {frac:.0%}（约 {sold_g:.2f}g → 剩 {grams - sold_g:.2f}g）"
+            " —— 由风控线触发，不代表看空程度加深"
+        )
+    elif action == "add" and sold_g:
+        head = f"买入加仓约 {sold_g:.2f}g ≈ ¥{sold_g * price:,.0f}（黄金敞口 {cur:.1%} → {tgt:.1%}）"
+    elif action == "hold":
+        head = f"不动存量：保持现有 {grams:.2f}g，本轮既不加也不减"
+    elif action == "stand_aside":
+        head = "空仓不参与：信号不足，本轮不建仓（是「不进场」，不是「看空」）"
+    else:
+        head = f"持仓动作: {action_cn}"
+
+    # ② 三条轴分开读 —— 「观望」在增量方向上的语义最容易误读，单独解释
+    if direction == "neutral":
+        dir_note = (
+            "只表示「不做空、也不新开趋势性买仓」；它管的是增量资金，"
+            "不撤销上面那个存量动作 —— 所以「减仓 + 观望」并不矛盾"
+        )
+    elif direction == "long":
+        dir_note = "可做多（仍受加仓闸门/单档 ≤5% 约束）"
+    else:
+        dir_note = "做空（仅在做空画像下出现）"
+
+    lines = [
+        f"     → 一句话: {head}",
+        f"     · 三条轴分开读 → ① 存量动作: {action_cn} —— 已有的 {grams:.2f}g 怎么处理",
+        f"       ② 增量方向: {dir_cn} —— 新钱往哪押；此处{dir_note}",
+        f"       ③ 幅度: {frac:.0%} —— 分母是{basis_own}，不是{basis_other}",
+    ]
+
+    # ③ 落到账户的绝对量
+    if sold_g is not None and action in ("add", "reduce", "stop"):
+        sign = "卖出" if cuts else "买入"
+        lines.append(
+            f"     · 换算 → {sign} {sold_g:.2f}g ≈ ¥{sold_g * price:,.0f}"
+            f" | 黄金敞口 {cur:.1%} → {tgt:.1%} | 现有 {grams:.2f}g / 成本均价 {avg_cost:.2f}"
+        )
+        if pnl:
+            lines.append(
+                f"     · 盈亏 → 浮盈亏 {pnl:+.1%}（成本 {avg_cost:.2f} × 决策用价 {price:.2f}）；"
+                "此价为决策时点快照，成交以当时积存金买入报价为准（本系统实测滑价约 0.5%）"
+            )
+
+    # ④ 为什么是这个动作
+    if reason:
+        lines.append(f"     · 触发依据: {reason}")
+
+    # ⑤ 怎么执行（只给纪律，不给预测）
+    if action == "stop":
+        lines.append(
+            "     · 执行方式 → 立即全部卖出，不设反弹预期；r003 硬止损为最后防线（block 级，无豁免）"
+        )
+    elif action == "reduce":
+        lines.append(
+            "     · 执行方式 → 拆成 ≤5%/档 的条件单（反弹限价卖 + 破位止损卖 OCO），"
+            "不盘中市价杀跌；r017 条件单代替盯盘、r018 减仓趁反弹、r028 分批"
+        )
+    elif action == "add":
+        lines.append(
+            "     · 执行方式 → 触档才打、单档 ≤5% 总资产（r028）；"
+            "`gate_smart_money` 关闸期只挂不打，档位见低吸档位板块"
+        )
+    else:
+        lines.append("     · 执行方式 → 本轮无下单动作，仅维持既有条件单与风控线复查")
+
+    signal_type = str(final.get("signal_type") or "")
+    confidence = final.get("confidence")
+    if signal_type or confidence:
+        tail = f"置信度 {float(confidence):.0%}" if confidence else ""
+        lines.append(
+            f"     · 强度 → {signal_type or '—'}{(' / ' + tail) if tail else ''}"
+            "（强度只描述信号，不改变动作幅度上限）"
+        )
+    return lines

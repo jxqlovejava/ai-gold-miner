@@ -3,7 +3,12 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from gold_miner.decision.position_state import resolve_position_state
+import pytest
+
+from gold_miner.decision.position_state import (
+    describe_position_action,
+    resolve_position_state,
+)
 
 
 def _portfolio(
@@ -229,3 +234,83 @@ class TestR036SameWaveReduceGuard:
         )
         assert state["action"] == "stop"
         assert state["position_pct"] == 1.0
+
+
+class TestDescribePositionAction:
+    """PM 建议可读性改造：三轴分开 + 换算克数 + 不破坏 assemble_report 板块提取."""
+
+    def _text(self, state: dict) -> str:
+        return "\n".join(describe_position_action(state))
+
+    def test_reduce_explains_denominator_and_grams(self) -> None:
+        state = resolve_position_state(
+            _portfolio(grams=48.4344, avg_cost=928.03, secondary_stop=881.63),
+            current_price=811.99,
+            raw_decision=_decision(direction="short", position_pct=0.5, composite_score=-0.08),
+        )
+        text = self._text(state)
+        assert state["delta_grams"] == pytest.approx(-24.2172, abs=1e-3)
+        assert "卖掉现有持仓的 50%" in text
+        assert "24.22g" in text
+        assert "② 增量方向: 观望" in text
+        # 「观望」必须被解释为增量语义，否则又会读成「又减仓又观望」的矛盾
+        assert "不撤销上面那个存量动作" in text
+        assert "分母是占现有持仓，不是总资产" in text
+
+    def test_add_uses_total_funds_denominator(self) -> None:
+        state = resolve_position_state(
+            _portfolio(grams=48.4344, avg_cost=928.03, secondary_stop=881.63),
+            current_price=940.0,
+            raw_decision=_decision(direction="long", position_pct=0.1, composite_score=0.45),
+        )
+        text = self._text(state)
+        assert state["action"] == "add"
+        assert "分母是占总资产，不是现有持仓" in text
+        assert "② 增量方向: 做多" in text
+        assert "观望" not in text
+
+    def test_stop_sells_all_without_rebound_wording(self) -> None:
+        state = resolve_position_state(
+            _portfolio(grams=48.4344, avg_cost=928.03, hard_stop=649.62),
+            current_price=640.0,
+            raw_decision=_decision(direction="short", position_pct=0.5, composite_score=-0.6),
+        )
+        text = self._text(state)
+        assert state["action"] == "stop"
+        assert "全部清仓离场" in text
+        assert "立即全部卖出" in text
+        # 硬止损是 block 级：不得给出「趁反弹分批」这类与 r003 冲突的执行建议
+        assert "r018 减仓趁反弹" not in text
+
+    def test_no_blank_line_and_no_block_terminators(self) -> None:
+        """assemble_report._extract_block 遇空行/以 = 开头的行即截断板块."""
+        for price, raw in (
+            (811.99, _decision(direction="short", position_pct=0.5, composite_score=-0.08)),
+            (640.0, _decision(direction="short", position_pct=0.5, composite_score=-0.6)),
+            (940.0, _decision()),
+            (880.0, _decision(direction="neutral", position_pct=0.02, composite_score=0.05)),
+        ):
+            state = resolve_position_state(
+                _portfolio(), current_price=price, raw_decision=raw
+            )
+            for ln in describe_position_action(state):
+                assert ln.strip(), f"板块内出现空行会截断提取: {ln!r}"
+                assert not ln.strip().startswith("=")
+                assert "投资军规" not in ln
+
+    def test_tolerates_missing_optional_keys(self) -> None:
+        """老快照/降级路径缺字段时不得抛异常（只降级为简短一行）."""
+        assert describe_position_action({})
+        assert describe_position_action({"action": "reduce", "action_cn": "减仓"})
+        partial = describe_position_action({"action": "reduce", "grams": 10.0})
+        assert any("减仓" in ln for ln in partial)
+
+    def test_zero_price_does_not_emit_money(self) -> None:
+        state = resolve_position_state(
+            _portfolio(grams=0),
+            current_price=0.0,
+            raw_decision=_decision(direction="neutral", position_pct=0.02, composite_score=0.0),
+        )
+        text = self._text(state)
+        assert "¥nan" not in text
+        assert "¥0" not in text or state["action"] in ("hold", "stand_aside")

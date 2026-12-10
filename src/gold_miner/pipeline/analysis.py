@@ -28,7 +28,7 @@ from gold_miner.decision.institutional_flow import (
     signals_indicate_etf_flow_available,
     signals_indicate_institutional_selling,
 )
-from gold_miner.decision.position_state import resolve_position_state
+from gold_miner.decision.position_state import describe_position_action, resolve_position_state
 from gold_miner.decision.risk import RiskCheck, RiskManager
 from gold_miner.doctrine import DoctrineChecker
 from gold_miner.doctrine.munger_models import GOLD_MODELS, MungerModel
@@ -2184,14 +2184,8 @@ class AnalysisPipeline:
             f"| {result.decision.get('signal_type', '')}"
         )
         if action_cn:
-            pos = final.get("position_state") or {}
-            print(
-                f"     → 持仓动作: **{action_cn}** | 执行方向={direction_cn.get(final.get('direction'), final.get('direction'))} "
-                f"| 建议变动仓位 {final.get('position_pct', 0):.0%} | "
-                f"浮盈亏 {float(pos.get('unrealized_pnl_pct') or final.get('unrealized_pnl_pct') or 0):+.1%}"
-            )
-            if final.get("position_state", {}).get("reason"):
-                print(f"     原因: {final['position_state']['reason']}")
+            for ln in describe_position_action(final):
+                print(ln)
 
         # 程序化决策理由 (无需 LLM 生成)
         rationale = result.decision.get("rationale") or result.final_decision.get("rationale")
