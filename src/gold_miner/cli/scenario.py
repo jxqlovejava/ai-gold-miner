@@ -123,6 +123,7 @@ def run_scenario(args: argparse.Namespace) -> None:
             ),
             confidence=pi.confidence,
             direction=pred_direction,
+            horizon_hours=24 * 30 * report.time_horizon_months,
             position_pct=min(pi.confidence * 0.6, 0.6),
             dimension_scores={"scenario_analysis": pi.base_case_change_pct / 100.0},
         )

@@ -25,9 +25,8 @@ def run_quote() -> None:
             print(f"  最新价: {acc_row['close']:.2f}")
             acc_premium = acc_fetcher.fetch_premium()
             if acc_premium.get("degraded"):
-                # premium_pct=0 在这里的语义是「未知」, 不是「零溢价」
                 print(f"  相对现货溢价: 不可计算 ({acc_premium.get('degraded_reason')})")
-            elif acc_premium.get("premium_pct"):
+            elif acc_premium.get("premium_pct") is not None:
                 # premium_pct 已是百分数 (0.57 = 0.57%), 故用 :+.2f}% 而非 :+.2%
                 print(
                     f"  相对现货溢价: {acc_premium['premium_pct']:+.2f}% "

@@ -26,7 +26,7 @@ class MacroDataFetcher(DataFetcher):
     SERIES = {
         # FRED DTWEXBGS 是贸易加权美元指数(广义)，水平约 120，不是 ICE DXY(~100)
         "trade_weighted_usd": "DTWEXBGS",
-        "real_rate_10y": "REAINTRATREARAT10Y",
+        "real_rate_10y": "DFII10",
         "breakeven_10y": "T10YIE",
         "fed_rate": "DFF",
         "cpi_index": "CPIAUCSL",
@@ -42,7 +42,7 @@ class MacroDataFetcher(DataFetcher):
             "impact": "high",
             "frequency": "daily",
         },
-        "REAINTRATREARAT10Y": {
+        "DFII10": {
             "indicator": "real_rate_10y",
             "name": "美国10年期TIPS实际利率",
             "unit": "%",
@@ -220,7 +220,7 @@ class MacroDataFetcher(DataFetcher):
     # 完整历史磁盘缓存: 单值 dxy 缓存命中会让 MA5/MA20 信号退化 (<20 行直接跳过),
     # 这里缓存完整 1y 历史 DataFrame (1h), 命中保留 MA 计算能力, 避免重复 yfinance 慢下载.
     _dxy_full_cache = DiskCache(key="dxy_full", ttl_seconds=3600)
-    _rate_full_cache = DiskCache(key="real_rate", ttl_seconds=21600)  # FRED 日频 6h
+    _rate_full_cache = DiskCache(key="real_rate_dfii10", ttl_seconds=21600)  # FRED 日频 6h
     _breakeven_full_cache = DiskCache(key="breakeven", ttl_seconds=21600)  # FRED 日频 6h
     # yfinance 429 冷却: DXY 是最后一个 yfinance 依赖, 限流时 30min 内直接用
     # 缓存/fallback, 避免每次 scan 重复等 9-12s (Yahoo 429 下 DXY 完整历史本就拿不到).
@@ -428,7 +428,7 @@ class MacroDataFetcher(DataFetcher):
         cached = MacroDataFetcher._rate_full_cache.get()
         if cached is not None:
             return cached
-        df = self.fetch(series_id="REAINTRATREARAT10Y")
+        df = self.fetch(series_id=self.SERIES["real_rate_10y"])
         if df.empty:
             return pd.DataFrame(columns=["timestamp", "value"])
         out = df[["timestamp", "value"]].copy()

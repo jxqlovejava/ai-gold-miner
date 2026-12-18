@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import pandas as pd
+from bs4 import BeautifulSoup
 from loguru import logger
 
 from gold_miner.data.base import DataFetcher, DataSourceMeta
@@ -36,9 +38,10 @@ class PbocReservesFetcher(DataFetcher):
                 source="国家外汇管理局 / PBOC",
                 frequency="monthly",
                 description="中国央行黄金储备（万盎司）",
-                source_tier="T0",
+                source_tier="unverified",
             )
         )
+        self.KNOWN_RESERVES = self.KNOWN_RESERVES.copy()
         self._recorder = recorder or EconomicDataRecorder()
 
     def fetch(
@@ -52,12 +55,9 @@ class PbocReservesFetcher(DataFetcher):
         优先从 SAFE 官网抓取，不可达时使用内置已知数据。
         """
         html = self._fetch_safe_html()
-        if html:
-            parsed = self._parse_safe_html(html)
-            if parsed is not None:
-                self._persist(parsed)
-                records = self.KNOWN_RESERVES + [parsed]
-                df = pd.DataFrame(records)
+        parsed = self._parse_safe_html(html) if html else None
+        if parsed is not None:
+            self._persist(parsed)
         df = pd.DataFrame(self.KNOWN_RESERVES)
 
         df["timestamp"] = pd.to_datetime(df["period"] + "-01")
@@ -66,8 +66,12 @@ class PbocReservesFetcher(DataFetcher):
 
         result = df[["timestamp", "value", "reserves_oz_10k", "monthly_change_oz_10k", "period"]].copy()
 
-        if not result.empty:
-            latest = result.iloc[-1]
+        result["source_tier"] = "unverified"
+        if parsed is not None:
+            mask = result["period"] == parsed["period"]
+            result.loc[mask, "source_tier"] = "T0"
+            latest = result.loc[mask].iloc[0]
+            change = parsed["change_oz_10k"]
             try:
                 point = EconomicDataPoint(
                     indicator="pboc_gold_reserves_tonnes",
@@ -79,8 +83,8 @@ class PbocReservesFetcher(DataFetcher):
                     source="国家外汇管理局 (SAFE)",
                     source_tier="T0",
                     impact="high",
-                    notes=f"中国央行黄金储备 {latest['reserves_oz_10k']} 万盎司，"
-                          f"月增 {latest['monthly_change_oz_10k']} 万盎司",
+                    notes=f"中国央行黄金储备 {latest['reserves_oz_10k']} 万盎司"
+                          + (f"，月增 {change} 万盎司" if change is not None else ""),
                 )
                 self._recorder.save(point)
             except Exception as e:
@@ -105,21 +109,21 @@ class PbocReservesFetcher(DataFetcher):
             return None
 
     def _parse_safe_html(self, html: str) -> dict | None:
-        import re
-        match = re.search(r"黄金储备[^\d]*(\d{4})\s*万盎司", html)
-        if not match:
+        text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True)
+        dates = set(re.findall(r"(\d{4})年(\d{1,2})月末", text))
+        amounts = set(re.findall(r"黄金储备\s*(?:为|达|[:：])?\s*(\d{4})\s*万盎司", text))
+        if len(dates) != 1 or len(amounts) != 1:
             return None
-        oz_10k = int(match.group(1))
-        date_match = re.search(r"(\d{4})年(\d{1,2})月末", html)
-        if date_match:
-            period = f"{date_match.group(1)}-{int(date_match.group(2)):02d}"
-        else:
-            now = datetime.now()
-            period = f"{now.year}-{now.month:02d}"
-
-        prev = self.KNOWN_RESERVES[-1] if self.KNOWN_RESERVES else {"oz_10k": oz_10k}
-        change = oz_10k - int(prev.get("oz_10k", oz_10k))
-
+        year, month = dates.pop()
+        if not 1 <= int(month) <= 12:
+            return None
+        period = f"{year}-{int(month):02d}"
+        oz_10k = int(amounts.pop())
+        if not oz_10k or period >= datetime.now().strftime("%Y-%m"):
+            return None
+        prev_period = str(pd.Period(period, freq="M") - 1)
+        prev = next((r for r in self.KNOWN_RESERVES if r["period"] == prev_period), None)
+        change = oz_10k - prev["oz_10k"] if prev else None
         return {"period": period, "oz_10k": oz_10k, "change_oz_10k": change}
 
     def _persist(self, parsed: dict) -> None:
@@ -128,5 +132,5 @@ class PbocReservesFetcher(DataFetcher):
             if record["period"] == parsed["period"]:
                 self.KNOWN_RESERVES[i] = parsed
                 return
-        if parsed["period"] > self.KNOWN_RESERVES[-1]["period"]:
-            self.KNOWN_RESERVES.append(parsed)
+        self.KNOWN_RESERVES.append(parsed)
+        self.KNOWN_RESERVES.sort(key=lambda row: row["period"])

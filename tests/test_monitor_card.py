@@ -69,8 +69,11 @@ def test_card_cost_clean_when_profitable():
     assert "已破成本线" not in card
 
 
-def test_card_cost_precision_two_decimals():
+def test_card_cost_precision_two_decimals(tmp_path, monkeypatch):
     # 成本 921.20 必须显示 921.20 (原 .0f 舍成 921); 净保本 924.90 → 924.90 (原 .0f 舍成 925)
+    portfolio = tmp_path / "portfolio.yaml"
+    portfolio.write_text("positions:\n  gold_jd:\n    sell_fee_pct: 0.4\n", encoding="utf-8")
+    monkeypatch.setattr(m, "PORTFOLIO_PATH", portfolio)
     price_info = {"price": 959.17, "prev_close": 958.6, "change_pct": 0.06}
     card = m._format_card("NORMAL", "NORMAL", price_info, 921.20, [], {})
     assert "成本¥921.20" in card

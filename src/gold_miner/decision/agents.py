@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import prod
 from typing import Any
 
-from gold_miner.signals.base import Signal, SignalBundle
+from gold_miner.signals.base import Signal, SignalBundle, independent_evidence
 from gold_miner.strategy.kelly import kelly_position
 
 # 聪明钱资金流信号 source 白名单（与 dimensions.py  _SMART_MONEY_SOURCES 一致）
@@ -56,19 +57,29 @@ class AgentOpinion:
     suggested_position_pct: float = 0.0
 
 
+def _debate_evidence(bundle: SignalBundle, *, bullish: bool) -> tuple[list[Signal], float]:
+    """同一事件只取最强解释，正反同强则两边都不计入。"""
+    evidence = [
+        sig for sig in independent_evidence(bundle.signals)
+        if (sig.score > 0 if bullish else sig.score < 0)
+    ]
+    evidence.sort(key=lambda sig: abs(sig.score), reverse=True)
+    # 本方最强三条按剩余空间递减累加，避免大量微弱信号堆出高置信度。
+    confidence = 1.0 - prod(1.0 - min(abs(sig.score), 1.0) for sig in evidence[:3])
+    return evidence, confidence
+
+
 class BullAgent:
     NAME = "多头分析师"
 
     def analyze(self, bundle: SignalBundle) -> AgentOpinion:
-        bullish_signals = [s for s in bundle.signals if s.score > 0]
-        bearish_signals = [s for s in bundle.signals if s.score < 0]
+        bullish_signals, confidence = _debate_evidence(bundle, bullish=True)
 
         # 聪明钱论据 — 保证资金流维度不淹没在新闻/情绪信号中
         smart_money_args = _extract_smart_money_args(bullish_signals, "bullish", max_args=2)
 
         # 常规论据: 按 |score| 取前 N 个，但排除聪明钱（避免重复）
         non_smart = [s for s in bullish_signals if not _is_smart_money(s)]
-        non_smart.sort(key=lambda x: abs(x.score), reverse=True)
         # 至少保留 1 个聪明钱论据位置
         reserved = min(1, len(smart_money_args))
         top_n = max(0, 3 - reserved)
@@ -76,11 +87,6 @@ class BullAgent:
         for s in non_smart[:top_n]:
             arguments.append(f"[{s.name}] {s.description} (评分: {s.score:+.2f})")
 
-        bull_score = sum(s.score for s in bullish_signals)
-        bear_score = sum(abs(s.score) for s in bearish_signals)
-        total = bull_score + bear_score
-
-        confidence = bull_score / total if total > 0 else 0.5
         stance = "bullish" if confidence > 0.55 else "neutral"
         suggested = min(confidence * 0.8, 0.8)
 
@@ -98,26 +104,19 @@ class BearAgent:
     NAME = "空头分析师"
 
     def analyze(self, bundle: SignalBundle) -> AgentOpinion:
-        bearish_signals = [s for s in bundle.signals if s.score < 0]
-        bullish_signals = [s for s in bundle.signals if s.score > 0]
+        bearish_signals, confidence = _debate_evidence(bundle, bullish=False)
 
         # 聪明钱论据 — 保证资金流维度不淹没在新闻/情绪信号中
         smart_money_args = _extract_smart_money_args(bearish_signals, "bearish", max_args=2)
 
         # 常规论据: 按 |score| 取前 N 个，但排除聪明钱（避免重复）
         non_smart = [s for s in bearish_signals if not _is_smart_money(s)]
-        non_smart.sort(key=lambda x: abs(x.score), reverse=True)
         reserved = min(1, len(smart_money_args))
         top_n = max(0, 3 - reserved)
         arguments: list[str] = smart_money_args[:reserved].copy()
         for s in non_smart[:top_n]:
             arguments.append(f"[{s.name}] {s.description} (评分: {s.score:+.2f})")
 
-        bear_score = sum(abs(s.score) for s in bearish_signals)
-        bull_score = sum(s.score for s in bullish_signals)
-        total = bear_score + bull_score
-
-        confidence = bear_score / total if total > 0 else 0.5
         stance = "bearish" if confidence > 0.55 else "neutral"
         suggested = min(confidence * 0.8, 0.8)
 
@@ -225,8 +224,9 @@ class PortfolioManager:
             "position_pct": round(position_pct, 2),
             "signal_type": _signal_type_from_final(position_pct, abs(score)),
             "risk_profile": risk_profile,
-            "bull_confidence": round(bull.confidence, 2),
-            "bear_confidence": round(bear.confidence, 2),
+            # 风控按严格阈值比较，避免 0.504 提前舍入为 0.50 而漏报冲突。
+            "bull_confidence": bull.confidence,
+            "bear_confidence": bear.confidence,
             "composite_score": round(score, 2),
             "long_only": long_only,
             "bearish_bias": bearish_bias,

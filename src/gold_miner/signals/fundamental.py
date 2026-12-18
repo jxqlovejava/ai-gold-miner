@@ -255,7 +255,7 @@ class FundamentalAnalyzer:
             from gold_miner.data.central_bank import CentralBankFetcher
 
             data = CentralBankFetcher().fetch()
-            if data is None or data.net_purchases_tonnes <= 0:
+            if data is None or data.source_tier != "T0" or data.net_purchases_tonnes <= 0:
                 return signals
 
             # 央行购金 > 100吨/季度 → 强烈看涨
@@ -268,7 +268,7 @@ class FundamentalAnalyzer:
                     score=0.8,
                     description=(
                         f"{data.quarter} 央行净购金 {data.net_purchases_tonnes:.0f}吨"
-                        f"{' (同比' + f'{data.yoy_change_pct:+.0%})' if data.yoy_change_pct else ''}"
+                        f"{' (同比' + f'{data.yoy_change_pct:+.0%})' if data.yoy_change_pct is not None else ''}"
                         f"，结构性利好黄金"
                     ),
                 ))
@@ -387,7 +387,7 @@ class FundamentalAnalyzer:
 
             fetcher = MonthlyCentralBankFetcher()
             summary = fetcher.fetch_summary()
-            if summary.get("status") != "ok":
+            if summary.get("status") != "ok" or summary.get("is_fallback"):
                 return signals
 
             total = summary.get("total_monthly_tonnes", 0)
@@ -439,7 +439,7 @@ class FundamentalAnalyzer:
 
             # 中国央行专项信号 (最重要单一变量)
             china_data = fetcher.fetch_china_pboc()
-            if china_data and china_data.is_significant:
+            if china_data and "fallback" not in china_data.source and china_data.is_significant:
                 signals.append(Signal(
                     name="中国央行加大购金",
                     dimension="fundamental",

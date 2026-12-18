@@ -44,7 +44,7 @@ class InstitutionalSignalGenerator:
         "13f": 0.15,
     }
 
-    def __init__(self, current_spot: float = 3300) -> None:
+    def __init__(self, current_spot: float | None = None) -> None:
         self.current_spot = current_spot
         self.bank_fetcher = InvestmentBankTargetFetcher()
         self.trader_fetcher = ComexLargeTraderFetcher()
@@ -53,7 +53,8 @@ class InstitutionalSignalGenerator:
     def generate_signals(self) -> list[Signal]:
         """生成所有聪明钱维度信号."""
         signals: list[Signal] = []
-        signals.extend(self._bank_target_signals())
+        if self.current_spot:
+            signals.extend(self._bank_target_signals())
         signals.extend(self._large_trader_signals())
         signals.extend(self._institutional_13f_signals())
         signals.extend(self._composite_smart_money_signal())
@@ -428,8 +429,8 @@ class InstitutionalSignalGenerator:
                         scores["cot"] = -0.5 - (1 - position) * 0.3
                     else:
                         scores["cot"] = 0.0
-            except Exception:
-                scores["cot"] = 0.0
+            except Exception as exc:
+                logger.warning(f"资金流 cot 缺失，跳过评分 {exc}")
 
             # 国际ETF
             try:
@@ -437,15 +438,19 @@ class InstitutionalSignalGenerator:
                 etf = IntlGoldEtfFlowFetcher().fetch_flow_summary()
                 if etf.get("status") == "ok":
                     scores["intl_etf"] = etf.get("flow_score", 0)
-            except Exception:
-                scores["intl_etf"] = 0.0
+            except Exception as exc:
+                logger.warning(f"资金流 intl_etf 缺失，跳过评分 {exc}")
 
             # 投行目标价
             try:
-                bank = self.bank_fetcher.get_bullish_score(self.current_spot)
-                scores["bank_targets"] = bank
-            except Exception:
-                scores["bank_targets"] = 0.0
+                if self.current_spot:
+                    bank = self.bank_fetcher.fetch_consensus(self.current_spot)
+                    if bank.get("status") == "ok" and bank.get("total_banks"):
+                        scores["bank_targets"] = (
+                            bank["bullish_count"] - bank["bearish_count"]
+                        ) / bank["total_banks"]
+            except Exception as exc:
+                logger.warning(f"资金流 bank_targets 缺失，跳过评分 {exc}")
 
             # 大户集中度
             try:
@@ -459,15 +464,17 @@ class InstitutionalSignalGenerator:
                         scores["large_traders"] = -0.3
                     else:
                         scores["large_traders"] = lt.get("long_dominance", 0) / 50
-            except Exception:
-                scores["large_traders"] = 0.0
+            except Exception as exc:
+                logger.warning(f"资金流 large_traders 缺失，跳过评分 {exc}")
 
             # 13F
             try:
-                inst = self.inst_13f_fetcher.get_bullish_score()
-                scores["13f"] = inst
-            except Exception:
-                scores["13f"] = 0.0
+                inst = self.inst_13f_fetcher.fetch_latest_quarter()
+                total = inst.net_gold_bullish + inst.net_gold_bearish
+                if total:
+                    scores["13f"] = (inst.net_gold_bullish - inst.net_gold_bearish) / total
+            except Exception as exc:
+                logger.warning(f"资金流 13f 缺失，跳过评分 {exc}")
 
             # 加权汇总
             total_score = 0.0
@@ -479,8 +486,11 @@ class InstitutionalSignalGenerator:
 
             composite = total_score / total_weight if total_weight > 0 else 0.0
 
-            # 生成综合信号
-            if abs(composite) >= 0.3:
+            def display(key: str) -> str:
+                return f"{scores[key]:+.2f}" if key in scores else "缺失"
+
+            # 至少两类有效证据才能称为综合信号。
+            if len(scores) >= 2 and abs(composite) >= 0.3:
                 direction = (
                     SignalDirection.BULLISH if composite > 0
                     else SignalDirection.BEARISH
@@ -497,11 +507,11 @@ class InstitutionalSignalGenerator:
                     score=round(composite, 2),
                     description=(
                         f"多维度聪明钱加权综合: {composite:+.2f} "
-                        f"(COT:{scores.get('cot', 0):+.2f} "
-                        f"ETF:{scores.get('intl_etf', 0):+.2f} "
-                        f"投行:{scores.get('bank_targets', 0):+.2f} "
-                        f"大户:{scores.get('large_traders', 0):+.2f} "
-                        f"13F:{scores.get('13f', 0):+.2f})"
+                        f"(COT:{display('cot')} "
+                        f"ETF:{display('intl_etf')} "
+                        f"投行:{display('bank_targets')} "
+                        f"大户:{display('large_traders')} "
+                        f"13F:{display('13f')})"
                     ),
                     metadata={
                         "source": "smart_money_composite",

@@ -1,7 +1,7 @@
 """EventStore — JSONL 只追加事件存储 + 状态重放."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,10 @@ from gold_miner.events.models import (
     EvidenceSnapshot,
     PredictionState,
 )
+from gold_miner.improvement.settlement import local_time
 from gold_miner.storage import get_store
+
+AUTO_SETTLEMENT_DAYS = 7
 
 
 class EventStore:
@@ -67,28 +70,29 @@ class EventStore:
             seen.add(e.prediction_id)
         return sorted(seen)
 
-    def pending_settlement(self) -> list[str]:
+    def pending_settlement(self, now: datetime | None = None) -> list[str]:
         """返回已到期但未结算的预测 ID."""
-        states = [
-            self.replay(pid) for pid in self.all_prediction_ids()
-        ]
+        now = local_time(now or datetime.now())
         return [
-            s.prediction_id for s in states
-            if s.is_due and not s.settled and not s.invalidated and s.auto_resolve
+            s.prediction_id for s in self.all_states()
+            if s.created_at is not None and s.auto_resolve and not s.settled
+            and not s.invalidated and not s.verified
+            and (s.observed_price is None or s.horizon_days <= AUTO_SETTLEMENT_DAYS)
+            and now >= local_time(s.created_at) + timedelta(days=s.horizon_days)
         ]
 
     def pending_verification(self) -> list[str]:
         """返回待人工确认的预测 ID."""
-        states = [
-            self.replay(pid) for pid in self.all_prediction_ids()
-        ]
         return [
-            s.prediction_id for s in states
-            if s.settled and not s.verified and not s.invalidated
+            s.prediction_id for s in self.all_states()
+            if (s.settled or s.observed_price is not None) and not s.verified and not s.invalidated
         ]
 
     def all_states(self) -> list[PredictionState]:
-        return [self.replay(pid) for pid in self.all_prediction_ids()]
+        grouped: dict[str, list[Event]] = {}
+        for event in self._iter_events():
+            grouped.setdefault(event.prediction_id, []).append(event)
+        return [self._replay_events(pid, events) for pid, events in grouped.items()]
 
     def get_state(self, prediction_id: str) -> PredictionState | None:
         events = self.events_for(prediction_id)
@@ -110,7 +114,7 @@ class EventStore:
         events: list[Event],
     ) -> PredictionState:
         state = PredictionState(prediction_id=prediction_id)
-        for e in sorted(events, key=lambda x: x.timestamp):
+        for e in sorted(events, key=lambda x: local_time(x.timestamp)):
             _apply(state, e)
         return state
 
@@ -121,7 +125,7 @@ class EventStore:
     def stats(self) -> dict[str, Any]:
         states = self.all_states()
         total = len(states)
-        settled = [s for s in states if s.settled]
+        settled = [s for s in states if s.settled and not s.invalidated]
         correct = sum(1 for s in settled if s.was_correct)
         pending = [s for s in states if s.status == "pending"]
         return {
@@ -167,6 +171,12 @@ def _apply(state: PredictionState, event: Event) -> None:
 
     if t == EventType.PREDICTION_MADE:
         state.created_at = event.timestamp
+        issued_at = p.get("issued_at")
+        if isinstance(issued_at, str) and issued_at:
+            try:
+                state.created_at = local_time(issued_at)
+            except (ValueError, OverflowError):
+                logger.warning(f"预测 {event.prediction_id} 的 issued_at 无效，使用事件时间")
         state.direction = p.get("direction", "neutral")
         state.composite_score = float(p.get("composite_score", 0))
         state.confidence = float(p.get("confidence", 0))
@@ -183,7 +193,9 @@ def _apply(state: PredictionState, event: Event) -> None:
 
     elif t == EventType.PRICE_OBSERVED:
         state.observed_price = float(p.get("observed_price", 0))
-        state.observed_at = event.timestamp
+        state.observed_at = (
+            datetime.fromisoformat(p["observed_at"]) if p.get("observed_at") else event.timestamp
+        )
 
     elif t == EventType.PREDICTION_SETTLED:
         state.settled = True

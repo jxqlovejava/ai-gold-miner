@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 
@@ -28,11 +29,33 @@ class RiskManager:
         self,
         decision: dict[str, Any],
         current_position_pct: float = 0.0,
-        portfolio_value: float = 0.0,
+        portfolio_value: float | None = None,
+        peak_portfolio_value: float | None = None,
     ) -> list[RiskCheck]:
         checks: list[RiskCheck] = []
 
         new_position = decision.get("position_pct", 0)
+        if (portfolio_value is None or not isfinite(portfolio_value)
+                or peak_portfolio_value is None or not isfinite(peak_portfolio_value)
+                or peak_portfolio_value <= 0):
+            checks.append(RiskCheck(
+                name="最大回撤", passed=True, severity="info",
+                message="账户净值或有效峰值缺失，回撤未评估",
+            ))
+        else:
+            drawdown = max(0.0, (peak_portfolio_value - portfolio_value) / peak_portfolio_value)
+            breached = drawdown >= self.max_drawdown_pct
+            action = decision.get("action")
+            reducing = action in ("reduce", "stop", "sell") or (
+                decision.get("direction") == "short" and current_position_pct > 0
+            )
+            blocked = breached and not reducing
+            checks.append(RiskCheck(
+                name="最大回撤", passed=not blocked, severity="block" if blocked else "info",
+                message=(f"账户净值 {portfolio_value:.2f}，峰值 {peak_portfolio_value:.2f}，"
+                         f"回撤 {drawdown:.2%}，上限 {self.max_drawdown_pct:.2%}"
+                         + ("，暂停开仓和加仓，允许减仓和止损" if breached else "")),
+            ))
         if new_position > self.max_position_pct:
             checks.append(RiskCheck(
                 name="仓位上限", passed=False,
@@ -80,10 +103,19 @@ class RiskManager:
     def apply_risk_controls(self, decision: dict[str, Any], checks: list[RiskCheck]) -> dict[str, Any]:
         adjusted = dict(decision)
 
-        if any(c.severity == "block" and not c.passed for c in checks):
+        reducing = decision.get("action") in ("reduce", "stop", "sell") or decision.get("direction") == "short"
+        blocks = [c for c in checks if c.severity == "block" and not c.passed
+                  and not (reducing and c.name in ("最大回撤", "账户净值核验"))]
+        if blocks:
             adjusted["position_pct"] = 0.0
             adjusted["direction"] = "neutral"
             adjusted["risk_override"] = "风控拦截：存在阻断性风险"
+            for check in blocks:
+                if check.name in ("最大回撤", "账户净值核验"):
+                    adjusted["drawdown_blocked"] = True
+                    adjusted["risk_override"] = f"风控拦截：{check.message}"
+                    if decision.get("action") in ("buy", "open", "add"):
+                        adjusted.update(action="stand_aside", action_cn="观望")
             return adjusted
 
         warn_count = sum(1 for c in checks if c.severity == "warn" and not c.passed)

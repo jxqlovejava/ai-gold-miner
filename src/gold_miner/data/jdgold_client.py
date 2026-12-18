@@ -38,9 +38,9 @@ _QUOTE_TIMEOUT = 15.0
 _SCRIPT_TIMEOUT = 25.0
 
 # jdgold 仅支持民生/浙商积存金实时价; 其余银行 (ZX/GS/GF/XY) 不支持 → 调用方落 H5
-_BANK_TO_QUERY: dict[str, str] = {
-    "MS": "民生积存金实时价",
-    "ZS": "浙商积存金实时价",
+_BANK_TO_QUERY: dict[str, tuple[str, str]] = {
+    "MS": ("民生积存金实时价", "CMBC-JCJ"),
+    "ZS": ("浙商积存金实时价", "CZB-JCJ"),
 }
 
 # 8 脚本 + sentinel/quotes.py 现存的 latestPrice H5 兜底 (从各脚本集中迁移至此)
@@ -135,20 +135,26 @@ def fetch_accumulation_price(bank: str = "MS") -> dict | None:
     """jdgold 积存金实时价 (query_gold_analysis 免登录).
 
     仅支持 MS(民生)/ZS(浙商); 其余银行返回 None。
-    返回: {name, price, change_pct, change_amount, prev_close, unit, source}
+    返回原始源时间，报价时效由积存金抓取器校验。
     """
-    query = _BANK_TO_QUERY.get(str(bank).upper())
-    if not query:
+    from gold_miner.data.gold_quality import matches_market, valid_price
+
+    target = _BANK_TO_QUERY.get(str(bank).upper())
+    if not target:
         return None
+    query, code = target
     data = _run_script("query_gold_analysis.py", [query, *_claw_arg()], timeout=_QUOTE_TIMEOUT)
     if not data:
         return None
-    quotes = ((data.get("data") or {}).get("quotes")) or []
-    if not quotes:
+    payload = data.get("data") or {}
+    quotes = payload.get("quotes") or []
+    if not quotes or not matches_market(payload, domestic=True):
         return None
     q = quotes[0]
+    if q.get("uniqueCode", code) != code:
+        return None
     price = _to_float(q.get("lastPrice"))
-    if price is None or price <= 0:
+    if price is None or not matches_market(q, domestic=True) or not valid_price(price, domestic=True):
         return None
     change_amount = _to_float(q.get("raise"))
     return {
@@ -158,6 +164,7 @@ def fetch_accumulation_price(bank: str = "MS") -> dict | None:
         "change_amount": change_amount,
         "prev_close": round(price - change_amount, 2) if change_amount is not None else None,
         "unit": q.get("unit") or "元/克",
+        **{k: q[k] for k in ("currency", "tradeTime", "updateTime", "timestamp") if k in q},
         "source": SOURCE_NAME,
     }
 
@@ -219,12 +226,14 @@ def fetch_sge_quote() -> dict | None:
 
     返回: {price, open, high, low, prev_close, change_pct(%), change_price, volume, name}
     """
+    from gold_miner.data.gold_quality import matches_market, valid_price
+
     data = _run_script("jdjr_query_stock.py", ["quote", _SGE_CODE, *_claw_arg()], timeout=_QUOTE_TIMEOUT)
     if not data:
         return None
     d = data.get("data") or {}
     price = _to_float(d.get("currentPrice"))
-    if price is None or price <= 0:
+    if not matches_market(d, domestic=True) or not valid_price(price, domestic=True):
         return None
     change_ratio = _to_float(d.get("changeRatio"))
     return {
@@ -237,6 +246,10 @@ def fetch_sge_quote() -> dict | None:
         "change_price": _to_float(d.get("changePrice")),
         "volume": d.get("volume"),
         "name": d.get("stockName") or "黄金9999",
+        "symbol": d.get("stockCode", d.get("symbol", _SGE_CODE)),
+        "currency": d.get("currency", "CNY"),
+        "unit": d.get("unit", "元/克"),
+        "timestamp": d.get("tradeTime") or d.get("updateTime") or d.get("timestamp") or d.get("time"),
         "source": SOURCE_NAME,
     }
 
@@ -249,10 +262,18 @@ def fetch_sge_kline(k_type: str = "day", code: str = _SGE_CODE) -> Any | None:
     """
     import pandas as pd
 
+    from gold_miner.data.gold_quality import SOURCE_DATE, matches_market
+
     data = _run_script("jdjr_query_stock.py", ["kline", code, "--k-type", k_type, *_claw_arg()])
     if not data:
         return None
-    rows = ((data.get("data") or {}).get("kLineDtoList")) or []
+    payload = data.get("data") or {}
+    rows = payload.get("kLineDtoList") or []
+    if code == _SGE_CODE:
+        if not matches_market(payload, domestic=True) or any(
+            not matches_market(r, domestic=True) for r in rows
+        ):
+            return None
     if not rows:
         return None
     df = pd.DataFrame(
@@ -266,7 +287,7 @@ def fetch_sge_kline(k_type: str = "day", code: str = _SGE_CODE) -> Any | None:
                 "volume": float(r.get("volume") or 0),
             }
             for r in rows
-            if r.get("date") and r.get("close") is not None
+            if SOURCE_DATE.match(str(r.get("date"))) and r.get("close") is not None
         ]
     )
     if df.empty:

@@ -73,7 +73,7 @@ def main() -> None:
             "scan", "prepare", "quote", "backtest", "journal", "proxy-install",
             "track", "review", "findings", "analyze", "scenario", "doctrine", "daemon",
             "verify", "report", "advisor", "doctor", "setup", "web",
-            "longterm", "record", "trade", "incremental",
+            "longterm", "record", "trade", "incremental", "attribution", "equity", "rule-eval",
         ],
         help="命令",
     )
@@ -86,6 +86,15 @@ def main() -> None:
                         default=None, help="风险偏好")
     parser.add_argument("--capital", type=float, default=None, help="初始资金（回测用）")
     parser.add_argument("--output", type=str, default=None, help="权益曲线CSV输出路径（回测用）")
+    parser.add_argument("--prices-csv", help="离线人民币日线 CSV，含 timestamp 和 OHLC")
+    parser.add_argument("--decisions-csv", help="事前决策 CSV，含 timestamp,target_gold_pct")
+    parser.add_argument("--dxy-csv", help="历史美元指数 CSV，含 timestamp,value，可选 available_at")
+    parser.add_argument("--quotes-csv", help="人民币黄金报价分解 CSV")
+    parser.add_argument("--data-dir", help="账户和军规评价的本地数据目录")
+    parser.add_argument("--json", action="store_true", help="输出账户净值 JSON")
+    from gold_miner.doctrine.evaluation import add_rule_eval_arguments
+
+    add_rule_eval_arguments(parser)
     parser.add_argument("--behavior", action="store_true", default=False,
                         help="行为回测模式：对比 AI 建议 vs 实际交易 (backtest)")
     parser.add_argument("--price", type=float, default=None, help="当前/实际价格 (track 命令)")
@@ -101,7 +110,7 @@ def main() -> None:
     parser.add_argument("--predict", type=str, default=None, help="生成预判 (analyze --predict <id>)")
     parser.add_argument("--direction", type=str, default=None, help="预判方向 bullish|bearish|neutral")
     parser.add_argument("--confidence", type=float, default=None, help="预判置信度 0.0-1.0")
-    parser.add_argument("--horizon", type=int, default=7, help="预判时间窗口天数 / 中长期分析月数 (longterm)")
+    parser.add_argument("--horizon", type=int, help="预判天数（追踪默认1，军规默认7）或情景月数")
     parser.add_argument("--target-pct", type=float, default=None, help="预期涨跌幅")
     parser.add_argument("--reasoning", type=str, default=None, help="预判推理链")
     parser.add_argument("--deep", action="store_true", default=False, help="使用LLM深度分析文章 (analyze)")
@@ -141,6 +150,10 @@ def main() -> None:
     # setup command parameters
     parser.add_argument("--non-interactive", action="store_true", default=False, help="非交互模式 setup")
     args, unknown = parser.parse_known_args()
+    if args.horizon is None:
+        args.horizon = {"track": 1, "scenario": 12}.get(args.command, 7)
+    if args.horizon <= 0:
+        parser.error("--horizon 必须为正整数")
 
     setup_logging()
 
@@ -170,7 +183,23 @@ def main() -> None:
         if card:
             print(card, flush=True)
     elif args.command == "backtest":
+        if args.dxy_csv and args.decisions_csv:
+            parser.error("快照回放与代理策略 DXY 数据不可同时指定")
         _resolve("run_backtest")(args)
+    elif args.command == "equity":
+        from .equity import run_equity
+
+        run_equity(args)
+    elif args.command == "rule-eval":
+        from gold_miner.doctrine.evaluation import run_rule_eval
+
+        run_rule_eval(args)
+    elif args.command == "attribution":
+        from gold_miner.decision.attribution import run_attribution
+
+        if args.days <= 0:
+            parser.error("--days 必须为正整数")
+        run_attribution(args)
     elif args.command == "journal":
         _resolve("run_journal")()
     elif args.command == "proxy-install":

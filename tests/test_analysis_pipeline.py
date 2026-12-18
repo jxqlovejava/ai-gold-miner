@@ -63,10 +63,10 @@ class TestAnalysisPipelineStepComposition:
             "prepare",
             "generate_signals",
             "source_truth",
+            "agent_debate",
             "doctrine_check",
             "munger_models",
             "profile_match",
-            "agent_debate",
             "decide",
             "plan",
         ]
@@ -415,6 +415,9 @@ class TestMinshengAccumulationPrice:
             def fetch(self, **kwargs):
                 return pd.DataFrame({"close": [800.0]})
 
+            def fetch_usd_cny_rate(self):
+                return 7.1
+
             def fetch_international_quote(self):
                 return [{"price": 3300.0, "name": "伦敦金"}]
 
@@ -463,4 +466,5 @@ class TestMinshengAccumulationPrice:
         pipeline._step_prepare(ctx, result)
 
         assert result.minsheng_accumulation_price == 920.0
+        assert result.usd_cny == 7.1
         assert result.minsheng_accumulation_change_pct == "+0.10%"

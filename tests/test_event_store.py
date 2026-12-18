@@ -191,6 +191,12 @@ class TestEventStore:
             pending = store.pending_settlement()
             assert pid in pending
 
+    @pytest.mark.parametrize("payload", [{}, {"issued_at": "invalid"}])
+    def test_issued_at_fallback(self, tmp_path, payload):
+        store = EventStore(tmp_path)
+        event = store.append(EventType.PREDICTION_MADE, "legacy", payload)
+        assert store.replay("legacy").created_at == event.timestamp
+
     def test_pending_settlement_not_due(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             data_dir = Path(tmpdir)
@@ -273,6 +279,55 @@ class TestEventStore:
 
 
 class TestAutoResolver:
+    def test_due_from_issued_at(self, tmp_path):
+        from gold_miner.events.resolver import AutoResolver
+
+        store = EventStore(tmp_path)
+        store.append(EventType.PREDICTION_MADE, "delayed", {
+            "issued_at": "2026-01-05T02:00:00+00:00", "horizon_days": 1, "current_price": 100,
+        })
+        due = datetime(2026, 1, 6, 10)
+        before = due - timedelta(seconds=1)
+        assert store.pending_settlement(before) == []
+        assert store.pending_settlement(due) == ["delayed"]
+        result = AutoResolver(store).resolve_due(price_history=[(before, 99), (due, 102)], now=due)
+        assert result["auto_settled"] == ["delayed"]
+        assert store.replay("delayed").observed_price == 102
+        assert store.events_for("delayed")[1].payload["due_at"] == due.isoformat()
+
+    def test_resume_after_observation(self, tmp_path, monkeypatch):
+        from gold_miner.events.resolver import AutoResolver
+
+        store = EventStore(tmp_path)
+        made = store.append(EventType.PREDICTION_MADE, "retry", {
+            "horizon_days": 7, "current_price": 100, "direction": "long",
+        })
+        due = made.timestamp + timedelta(days=7)
+        append = store.append
+
+        def interrupt(event_type, pid, payload):
+            if event_type == EventType.PREDICTION_SETTLED:
+                raise OSError("interrupted")
+            return append(event_type, pid, payload)
+
+        monkeypatch.setattr(store, "append", interrupt)
+        first = AutoResolver(store).resolve_due(price_history=[(due, 103)], now=due)
+        assert first["errors"] == ["interrupted"]
+        assert store.replay("retry").status == "price_observed"
+
+        def unexpected_fetch(*args):
+            pytest.fail("续结不应重新获取行情")
+
+        monkeypatch.setattr("gold_miner.events.resolver.fetch_sge_kline", unexpected_fetch)
+        reopened = EventStore(tmp_path)
+        resolver = AutoResolver(reopened)
+        assert resolver.resolve_due(now=due)["auto_settled"] == ["retry"]
+        assert resolver.resolve_due(now=due)["auto_settled"] == []
+        assert reopened.replay("retry").actual_return == pytest.approx(0.03)
+        assert [e.event_type for e in reopened.events_for("retry")] == [
+            EventType.PREDICTION_MADE, EventType.PRICE_OBSERVED, EventType.PREDICTION_SETTLED,
+        ]
+
     def test_determine_correctness(self):
         from gold_miner.events.resolver import _determine_correctness
 

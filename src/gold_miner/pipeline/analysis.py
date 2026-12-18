@@ -6,7 +6,7 @@ import re
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,10 @@ from gold_miner.data.macro import MacroDataFetcher
 from gold_miner.data.news import NewsFetcher, NewsItem
 from gold_miner.data.sentiment import SentimentDataFetcher
 from gold_miner.data.spot_gold import SpotGoldFetcher
+from gold_miner.decision.attribution import record_scan, scan_components
+from gold_miner.decision.equity import account_equity
 from gold_miner.decision.agents import AgentOpinion, BearAgent, BullAgent, PortfolioManager
+from gold_miner.decision.market import MarketState, constrain_position, horizon_plan, market_state
 from gold_miner.decision.institutional_flow import (
     apply_institutional_outflow_gate,
     assess_institutional_flow,
@@ -31,6 +34,7 @@ from gold_miner.decision.institutional_flow import (
 from gold_miner.decision.position_state import describe_position_action, resolve_position_state
 from gold_miner.decision.risk import RiskCheck, RiskManager
 from gold_miner.doctrine import DoctrineChecker
+from gold_miner.doctrine.evaluation import capture_rule_scan
 from gold_miner.doctrine.munger_models import GOLD_MODELS, MungerModel
 from gold_miner.doctrine.rules import ALL_RULES
 from gold_miner.events.models import EventType
@@ -101,6 +105,14 @@ class AnalysisResult:
     doctrine_ctx: dict[str, Any] = field(default_factory=dict)
     doctrine_result: Any = None
     prediction_id: str = ""
+    market: MarketState = field(default_factory=MarketState)
+    base_score: float = 0.0
+    horizons: dict[str, Any] = field(default_factory=dict)
+    before_doctrine: dict[str, Any] = field(default_factory=dict)
+    equity: dict[str, Any] = field(default_factory=dict)
+    r037_action: str | None = None
+    usd_cny: float | None = None
+    observed_at: datetime = field(default_factory=datetime.now)
     current_price: float = 0.0
     intl_price: float = 0.0  # 国际金价 (USD/oz)
     minsheng_accumulation_price: float = 0.0
@@ -139,10 +151,10 @@ class AnalysisPipeline:
         1. prepare        — 日历DOW校验 + 事件同步 + 深度新闻 + 数据采集
         2. generate_signals — 8维信号生成（含Polymarket+Anomaly）
         3. source_truth   — 来源验证 + 事实vs解释分类
-        4. doctrine_check — 军规审查(r001-r033) + 风控审查
-        5. munger_models  — Munger思维模型选3个+仓位约束
-        6. profile_match  — 投资者画像约束检查
-        7. agent_debate   — 🐮Bull/🐻Bear/💼PM三方辩论(综合前6步输入)
+        4. agent_debate   — 三方辩论产生待审查的原始建议
+        5. doctrine_check — 军规 + 账户风控
+        6. munger_models  — Munger思维模型选3个+仓位约束
+        7. profile_match  — 投资者画像约束检查
         8. decide         — 交易建议 + 条件单审查
         9. plan           — 后续事件关注 + 情景预案 + Monitor创建
     """
@@ -152,10 +164,10 @@ class AnalysisPipeline:
             "prepare",
             "generate_signals",
             "source_truth",
+            "agent_debate",
             "doctrine_check",
             "munger_models",
             "profile_match",
-            "agent_debate",
             "decide",
             "plan",
         ]
@@ -188,26 +200,26 @@ class AnalysisPipeline:
         t3 = time.perf_counter()
         logger.info(f"⏱ Step 3 来源验证: {t3 - t2:.1f}s")
 
-        # Step 4: doctrine_check — 军规审查(r001-r033) + 风控
+        result.observed_at = datetime.now()
+        self._step_agent_debate(ctx, result)
+        t4 = time.perf_counter()
+        logger.info(f"⏱ Step 4 Agent博弈: {t4 - t3:.1f}s")
+
         if not ctx.skip_doctrine:
             self._step_doctrine_check(ctx, result)
-        t4 = time.perf_counter()
-        logger.info(f"⏱ Step 4 军规审查: {t4 - t3:.1f}s")
-
-        # Step 5: munger_models
-        self._step_munger_models(ctx, result)
+        else:
+            self._step_risk_check(ctx, result)
         t5 = time.perf_counter()
-        logger.info(f"⏱ Step 5 Munger模型: {t5 - t4:.1f}s")
+        logger.info(f"⏱ Step 5 军规审查: {t5 - t4:.1f}s")
 
-        # Step 6: profile_match — 画像约束检查
-        self._step_profile_match(ctx, result)
+        self._step_munger_models(ctx, result)
+        result.final_decision = constrain_position(result.final_decision, result.portfolio, result.horizons)
         t6 = time.perf_counter()
-        logger.info(f"⏱ Step 6 画像匹配: {t6 - t5:.1f}s")
+        logger.info(f"⏱ Step 6 Munger模型: {t6 - t5:.1f}s")
 
-        # Step 7: agent_debate — 综合前6步作为输入
-        self._step_agent_debate(ctx, result)
+        self._step_profile_match(ctx, result)
         t7 = time.perf_counter()
-        logger.info(f"⏱ Step 7 Agent博弈: {t7 - t6:.1f}s")
+        logger.info(f"⏱ Step 7 画像匹配: {t7 - t6:.1f}s")
 
         # Step 8: decide — 交易建议 + 条件单审查
         if not ctx.skip_dashboard:
@@ -380,8 +392,8 @@ class AnalysisPipeline:
             logger.warning(f"[深度新闻] 执行失败: {e}")
 
     def _collect_market_data(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
-        """1.4 8路并行数据采集 (gold/intl/minsheng/dxy/rate/silver/breakeven/intraday)."""
-        logger.info("[数据采集] 8路并行...")
+        """1.4 9路并行数据采集 (gold/fx/intl/minsheng/dxy/rate/silver/breakeven/intraday)."""
+        logger.info("[数据采集] 9路并行...")
 
         # 独立 fetcher 实例确保线程安全
         gold_fetcher = SpotGoldFetcher()
@@ -391,9 +403,10 @@ class AnalysisPipeline:
         silver_fetcher = MacroDataFetcher()
         be_fetcher = MacroDataFetcher()
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=9) as pool:
             futures: dict[Future, str] = {
                 pool.submit(gold_fetcher.fetch, days=ctx.days): "gold",
+                pool.submit(SpotGoldFetcher().fetch_usd_cny_rate): "fx",
                 pool.submit(intl_fetcher.fetch_international_quote): "intl",
                 pool.submit(self._fetch_minsheng_accumulation_price): "minsheng",
                 pool.submit(dxy_fetcher.fetch_dxy): "dxy",
@@ -421,7 +434,9 @@ class AnalysisPipeline:
                 jd_fetcher = JdAccumulationGoldFetcher(bank="MS")
                 jd_df = jd_fetcher.fetch(days=ctx.days)
                 if jd_df is not None and not jd_df.empty:
-                    gold_df = jd_df.rename(columns={"close": "close"})
+                    from gold_miner.data.gold_quality import domestic_history
+
+                    gold_df = jd_df.copy()
                     if "open" not in gold_df.columns:
                         gold_df["open"] = gold_df["close"]
                     if "high" not in gold_df.columns:
@@ -430,13 +445,19 @@ class AnalysisPipeline:
                         gold_df["low"] = gold_df["close"]
                     if "volume" not in gold_df.columns:
                         gold_df["volume"] = 0
-                    logger.info(f"✅ 积存金回退成功: {len(gold_df)} 条")
+                    end = datetime.now()
+                    gold_df = domestic_history(gold_df, end - timedelta(days=ctx.days), end, "jd_ms")
+                    if gold_df.empty:
+                        logger.error("积存金回退数据不符合人民币日线校验")
+                        return
+                    logger.warning("使用积存金日线，暂停上金所预测记录与结算")
                 else:
                     logger.error("积存金回退也失败，无法继续")
                     return
             except Exception as e:
                 logger.error(f"积存金回退异常: {e}")
                 return
+        result.usd_cny = raw.get("fx")
         result.gold_df = gold_df
         result.current_price = gold_df["close"].iloc[-1]
         logger.info(f"国内金价: {result.current_price:.2f} 元/克")
@@ -789,6 +810,7 @@ class AnalysisPipeline:
             # 长期均线趋势闸门 (MA50/100/200, 需 ≥200 根日线 → 独立拉长历史)
             def _trend_gate_task() -> list[Signal]:
                 gate_df = self._fetch_trend_gate_history(result.gold_df)
+                result.market = market_state(gate_df, result.rate_df, datetime.now())
                 gen = MaTrendGateSignal(gate_df)
                 result.trend_gate = gen.analyze()  # 供军规 r026 ctx + 报告板块
                 return gen.generate_signals()
@@ -844,12 +866,8 @@ class AnalysisPipeline:
             )] = "oil"
 
             # 聪明钱合成: 13F / 投行 / COMEX 大户 / 综合
-            spot_for_inst = float(result.current_price or 0) or 3300.0
-            try:
-                if result.intl_price and float(result.intl_price) > 0:
-                    spot_for_inst = float(result.intl_price)
-            except Exception:
-                pass
+            # 投行目标价只接受美元/盎司现货，缺失时保留独立资金流数据。
+            spot_for_inst = result.intl_price or None
             futures[pool.submit(
                 lambda s=spot_for_inst: InstitutionalSignalGenerator(
                     current_spot=s
@@ -931,14 +949,7 @@ class AnalysisPipeline:
                     self._run_deepseek_analysis, news_signals, bundle
                 )
 
-            # ---- 打分 ----
-            engine = ScoringEngine()
-            engine.score(bundle)
-            logger.info(
-                f"综合评分: {bundle.composite_score:+.2f} | 置信度: {bundle.confidence:.0%}"
-            )
-
-            # 收集 DeepSeek 结果 (与打分并行执行后)
+            # 所有已接收信号共用一次最终评分。
             if deepseek_future:
                 try:
                     deep_sig = deepseek_future.result()
@@ -951,6 +962,10 @@ class AnalysisPipeline:
                 except Exception as e:
                     logger.warning(f"DeepSeek分析异常: {e}")
 
+        result.base_score = ScoringEngine().score(bundle).composite_score
+        ScoringEngine(result.market.weights).score(bundle)
+        result.horizons = horizon_plan(bundle, result.trend_gate, result.market)
+        logger.info(f"综合评分: {bundle.composite_score:+.2f} | 置信度: {bundle.confidence:.0%}")
         result.bundle = bundle
         logger.info("[2/9] 信号生成完成")
 
@@ -1493,12 +1508,12 @@ class AnalysisPipeline:
         return warnings
 
     # ------------------------------------------------------------------
-    # Step 7: Agent 辩论 (综合前6步输入)
+    # Step 4: Agent 辩论 (生成原始决策)
     # ------------------------------------------------------------------
 
     def _step_agent_debate(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
-        """Step 7: Bull/Bear/PM 三方辩论."""
-        logger.info("[7/9] Agent 辩论...")
+        """Step 4: Bull/Bear/PM 三方辩论."""
+        logger.info("[4/9] Agent 辩论...")
 
         bull = BullAgent()
         bear = BearAgent()
@@ -1516,11 +1531,11 @@ class AnalysisPipeline:
         # 透传 bundle 置信度，供持仓状态机弱信号判定
         result.decision["confidence"] = result.bundle.confidence
 
-        logger.info("[7/9] Agent 辩论完成")
+        logger.info("[4/9] Agent 辩论完成")
 
 
     # ------------------------------------------------------------------
-    # [Sub] 风控审查 (Step 4 内部调用)
+    # [Sub] 风控审查 (Step 5 内部调用)
     # ------------------------------------------------------------------
 
     def _step_risk_check(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
@@ -1532,19 +1547,38 @@ class AnalysisPipeline:
         else:
             portfolio = result.portfolio
 
-        current_gold_pct = self._portfolio_gold_pct(portfolio, result.current_price)
+        mark = result.minsheng_accumulation_price or result.current_price
+        current_gold_pct = self._portfolio_gold_pct(portfolio, mark)
 
-        risk_mgr = RiskManager(max_position_pct=settings.max_position_pct)
+        limits = portfolio.get("limits") or {}
+        budget = float(limits.get("max_drawdown_pct", 0.15))
+        if budget > 1:
+            budget /= 100
+        if not 0 < budget <= 1:
+            raise ValueError("账户最大回撤限制必须在 (0, 1] 或百分数 (1, 100] 内")
+        result.equity = account_equity(
+            portfolio, mark,
+            as_of=result.observed_at.date(),
+        )
+        risk_mgr = RiskManager(max_position_pct=settings.max_position_pct, max_drawdown_pct=budget)
         result.checks = risk_mgr.check(
             result.decision,
             current_position_pct=current_gold_pct,
+            portfolio_value=result.equity["equity"],
+            peak_portfolio_value=result.equity["peak_equity"],
         )
+        if portfolio and (result.equity["peak_equity"] is None or not result.equity["complete"]
+                          or not result.minsheng_accumulation_price):
+            result.checks.append(RiskCheck(
+                name="账户净值核验", passed=False, severity="block",
+                message="账户流水、期初或银行报价不完整，暂停新增风险，保留减仓和止损",
+            ))
         result.final_decision = risk_mgr.apply_risk_controls(result.decision, result.checks)
 
         # 持仓状态机：空仓开新仓 → hold/add/reduce/stop/stand_aside
         pos_state = resolve_position_state(
             portfolio or {},
-            result.current_price,
+            mark,
             {
                 **result.final_decision,
                 "confidence": result.bundle.confidence,
@@ -1635,12 +1669,12 @@ class AnalysisPipeline:
 
 
     # ------------------------------------------------------------------
-    # Step 4: 军规审查(r001-r033) + 风控
+    # Step 5: 军规审查(r001-r033) + 风控
     # ------------------------------------------------------------------
 
     def _step_doctrine_check(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
-        """Step 4: 军规审查(r001-r033) + 风控整合."""
-        logger.info("[4/9] 风控 + 军规审查...")
+        """Step 5: 军规审查(r001-r033) + 风控整合."""
+        logger.info("[5/9] 风控 + 军规审查...")
 
         # --- 4a. 风控审查 ---
         self._step_risk_check(ctx, result)
@@ -1740,7 +1774,7 @@ class AnalysisPipeline:
             "data_event_recent_72h": self._has_recent_high_impact_event(hours=72),
             "data_landed_mild": self._recent_data_landed_mild(),
             "trend_confirmed": bool(
-                price_above_200ma and trend_gate.get("state") == "bullish"
+                price_above_200ma and trend_gate.get("state") in ("bull", "bullish")
             ) or bool(result.chanlun_summary and result.chanlun_summary.get("buy_points")),
             "repeated_buy_24h": self._repeated_buy_within(hours=24),
             "repeated_buy_72h": self._repeated_buy_within(hours=72),
@@ -1752,20 +1786,21 @@ class AnalysisPipeline:
             "in_profit": unrealized > 0,  # 净口径浮盈（pipeline 已按 r032 计费）
             "has_position": current_gold_pct > 0,
             # r035 情景传导链完整性: Step 9 生成三情景矩阵后回填校验结果;
-            # Step 4 尚无情景数据, 默认通过, Step 9 补判 (见 _step_plan 9.26).
+            # Step 5 尚无情景数据, 默认通过, Step 9 补判 (见 _step_plan 9.26).
             "scenario_transmission_ok": True,
             "scenario_transmission_warnings": [],
         }
 
         checker = DoctrineChecker()
+        result.before_doctrine = dict(result.final_decision)
         doctrine_result = checker.check(result.final_decision, result.doctrine_ctx)
         result.doctrine_result = doctrine_result
         result.final_decision = checker.apply_doctrine(result.final_decision, doctrine_result)
 
-        logger.info("[4/9] 风控 + 军规审查完成")
+        logger.info("[5/9] 风控 + 军规审查完成")
 
     # ------------------------------------------------------------------
-    # Step 5: Munger 思维模型
+    # Step 6: Munger 思维模型
     # ------------------------------------------------------------------
 
     def _step_munger_models(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
@@ -1774,7 +1809,7 @@ class AnalysisPipeline:
         每个匹配模型可能触发仓位调整因子（仅缩减，不放大），
         合成因子取所有触发规则的最小值。
         """
-        logger.info("[5/9] Munger 思维模型...")
+        logger.info("[6/9] Munger 思维模型...")
 
         models = self._select_munger_models(result.bundle, count=3)
         adjustments: list[dict[str, Any]] = []
@@ -1802,9 +1837,9 @@ class AnalysisPipeline:
             for m in models
         ]
 
-        # 应用仓位调整（仅缩减，不低于 5% 观察仓）
-        if composite_factor < 1.0 and current_pos > 0:
-            new_pos = max(round(current_pos * composite_factor, 2), 0.05)
+        # 只收紧新增风险。止损和减仓比例不能因思维模型折扣而减少。
+        if composite_factor < 1.0 and current_pos > 0 and result.final_decision.get("action") == "add":
+            new_pos = min(current_pos, round(current_pos * composite_factor, 4))
             result.final_decision["position_pct"] = new_pos
             result.final_decision["munger_adjustment"] = {
                 "factor": composite_factor,
@@ -1814,7 +1849,7 @@ class AnalysisPipeline:
             }
 
         logger.info(
-            f"[5/9] Munger 模型: {len(models)}个选中, "
+            f"[6/9] Munger 模型: {len(models)}个选中, "
             f"合成因子 {composite_factor:.2f}"
         )
 
@@ -1885,6 +1920,27 @@ class AnalysisPipeline:
     def _step_decide(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
         logger.info("[8/9] 决策输出...")
 
+        state = result.market
+        corr = "样本不足" if state.rate_corr is None else f"{state.rate_corr:+.2f}"
+        print(f"市场环境 {state.name} | 金价与实际利率变化相关性 {corr} | "
+              f"固定权重 {result.base_score:+.3f} → 动态权重 {result.bundle.composite_score:+.3f}")
+        if result.horizons:
+            plan = result.horizons
+            print(f"核心仓（长期）{plan['core']} | 机动仓（中期）{plan['medium']} | 短线执行 {plan['short']}")
+            if plan["add_blockers"]:
+                print("新增仓位限制 " + "、".join(plan["add_blockers"]))
+        point = scan_components(result)
+        if point:
+            print(f"人民币黄金参考分解（元/克） 国际折算 {point['parity']:.2f} "
+                  f"境内溢价 {point['premium']:+.2f} 银行基差 {point['bank_basis']:+.2f}")
+        else:
+            print("人民币归因缺少同期报价，跳过该时点")
+        for warning in result.equity.get("warnings", []):
+            print(f"账户核验 {warning}")
+        for check in result.checks:
+            if check.name in ("最大回撤", "账户净值核验"):
+                print(check.message)
+
         # 四维度详细输出
         print_all_dimensions(
             gold_df=result.gold_df,
@@ -1920,7 +1976,7 @@ class AnalysisPipeline:
         self._load_and_print_experience(result)
 
         # 仪表盘
-        instrument_label = "积存金 Au99.99 (元/克)"
+        instrument_label = "民生积存金 (元/克)" if result.minsheng_accumulation_price else "国内参考价 (元/克)"
         if result.intl_price > 0:
             instrument_label += f" | 国际 ${result.intl_price:,.0f}/oz"
 
@@ -1928,7 +1984,7 @@ class AnalysisPipeline:
             signal_bundle=result.bundle,
             portfolio_decision=result.final_decision,
             instrument=instrument_label,
-            current_price=result.current_price,
+            current_price=result.minsheng_accumulation_price or result.current_price,
         )
 
         # ATR 移动止盈 (r025) — 用积存金实时数据动态计算，覆盖固定百分比止损位
@@ -2064,7 +2120,7 @@ class AnalysisPipeline:
                 current_exposure_pct = float(fd.get("current_gold_pct") or 0.0) * 100.0
             except (TypeError, ValueError):
                 current_exposure_pct = 0.0
-            current_price = float(getattr(result, "current_price", 0) or 0.0)
+            current_price = float(result.minsheng_accumulation_price or result.current_price or 0.0)
             if current_price <= 0:
                 return
 
@@ -2117,6 +2173,20 @@ class AnalysisPipeline:
                 low_band_suggestions=[dict(b) for b in bands if isinstance(b, dict)],
                 low_buy_cooldown=bool(pace and pace.buy_cooldown),
             )
+            blocked = (
+                any(c.severity == "block" and not c.passed for c in result.checks)
+                or result.horizons.get("add_blockers")
+                or getattr(result.doctrine_result, "has_blocks", False)
+                or fd.get("action") in ("reduce", "stop")
+            )
+            if blocked:
+                sig.low_buy_suggestion = "禁用（最终风控或减仓约束）"
+                sig.low_buy_bands = []
+            elif price_in_low_band and sig.stance == "build":
+                if sig.low_buy_suggestion.startswith("低吸触发"):
+                    result.r037_action = "add"
+                elif sig.low_buy_suggestion.startswith(("禁用", "低吸冷却")):
+                    result.r037_action = "hold"
             stance_cn = {
                 "build": "建仓优先",
                 "balance": "常规",
@@ -2345,7 +2415,7 @@ class AnalysisPipeline:
                 warnings.append("使用示例投资者画像，请填写 data/private/investor_profile.md")
         result.investor_profile = profile
 
-        portfolio = store.load_portfolio()
+        portfolio = result.portfolio or store.load_portfolio()
         if not portfolio:
             example_portfolio_path = _PROJECT_DATA_DIR / "portfolio.example.yaml"
             if example_portfolio_path.exists():
@@ -2483,7 +2553,7 @@ class AnalysisPipeline:
             return
 
         print(f"\n{'='*60}")
-        print("  Munger 思维模型 (Step 5)")
+        print("  Munger 思维模型 (Step 6)")
         print(f"{'='*60}")
 
         for m in models:
@@ -2515,7 +2585,7 @@ class AnalysisPipeline:
         risk_profile = limits.get("risk_profile", "balanced")
         investment_horizon = limits.get("investment_horizon", "1-3年")
 
-        current_price = result.current_price
+        current_price = result.minsheng_accumulation_price or result.current_price
         positions = portfolio.get("positions", {})
         current_gold_value = sum(
             float(pos.get("grams", 0)) * current_price
@@ -2561,13 +2631,8 @@ class AnalysisPipeline:
 
     def _auto_track(self, result: AnalysisResult) -> None:
         """自动记录预测到预测追踪器，并结算过期未决预测."""
-        dim_scores: dict[str, float] = {}
-        for dim in ["technical", "fundamental", "news", "sentiment", "smart_money"]:
-            signals = result.bundle.by_dimension(dim)
-            if signals:
-                dim_scores[dim] = round(sum(s.score for s in signals) / len(signals), 2)
-            else:
-                dim_scores[dim] = 0.0
+        # 与实际加权评分一致。缺维度不入账，真正的零分保留。
+        dim_scores = dict(result.bundle.dim_scores)
 
         serialized_signals: list[dict[str, Any]] = []
         for s in result.bundle.signals:
@@ -2585,10 +2650,7 @@ class AnalysisPipeline:
 
         tracker = PredictionTracker()
         if result.current_price > 0:
-            resolved = tracker.auto_resolve_stale(
-                current_price=result.current_price,
-                min_age_hours=24,
-            )
+            resolved = tracker.auto_resolve_stale(gold_df=result.gold_df)
             if resolved:
                 stats = tracker.stats()
                 logger.info(
@@ -2597,9 +2659,10 @@ class AnalysisPipeline:
                     f"({stats.get('resolved_ex_test', 0)}条)"
                 )
 
+        result.prediction_id = result.prediction_id or uuid.uuid4().hex[:12]
         record = PredictionRecord(
-            id=uuid.uuid4().hex[:12],
-            timestamp=datetime.now(),
+            id=result.prediction_id,
+            timestamp=result.observed_at,
             current_price=result.current_price,
             signals=serialized_signals,
             composite_score=result.bundle.composite_score,
@@ -2612,9 +2675,9 @@ class AnalysisPipeline:
 
     def _record_events(self, result: AnalysisResult) -> str:
         """向 EventStore 写入 prediction_made + evidence_attached."""
-        prediction_id = uuid.uuid4().hex[:12]
+        prediction_id = result.prediction_id or uuid.uuid4().hex[:12]
         store = EventStore()
-        direction = result.final_decision.get("direction", "neutral")
+        direction = predict_direction(result.bundle.composite_score, result.bundle.confidence)
 
         # prediction_made
         store.append(
@@ -2625,10 +2688,11 @@ class AnalysisPipeline:
                 "composite_score": round(result.bundle.composite_score, 4),
                 "confidence": round(result.bundle.confidence, 4),
                 "position_pct": result.final_decision.get("position_pct", 0),
-                "horizon_days": 7,
+                "horizon_days": 1,
+                "issued_at": result.observed_at.isoformat(),
                 "source": "scan",
                 "auto_resolve": True,
-                "current_price": round(result.current_price, 2),
+                "current_price": float(result.current_price),
             },
         )
 
@@ -2642,13 +2706,8 @@ class AnalysisPipeline:
         if result.current_price > 0 and silver_val and silver_val > 0:
             gsr = round(result.current_price / silver_val, 1)
 
-        dim_scores: dict[str, float] = {}
-        for dim in ["technical", "fundamental", "news", "sentiment", "smart_money"]:
-            signals = result.bundle.by_dimension(dim)
-            if signals:
-                dim_scores[dim] = round(sum(s.score for s in signals) / len(signals), 2)
-            else:
-                dim_scores[dim] = 0.0
+        # 与实际加权评分一致。缺维度不入账，真正的零分保留。
+        dim_scores = dict(result.bundle.dim_scores)
 
         serialized_signals: list[dict[str, Any]] = []
         for s in result.bundle.signals:
@@ -2660,10 +2719,10 @@ class AnalysisPipeline:
         snapshot = EvidenceSnapshot.from_price_data(
             prediction_id=prediction_id,
             spot_gold=round(result.current_price, 2),
-            dxy=round(dxy_val, 2) if dxy_val else None,
-            silver=round(silver_val, 2) if silver_val else None,
-            real_rate=round(rate_val, 2) if rate_val else None,
-            breakeven=round(breakeven_val, 2) if breakeven_val else None,
+            dxy=round(dxy_val, 2) if dxy_val is not None else None,
+            silver=round(silver_val, 2) if silver_val is not None else None,
+            real_rate=round(rate_val, 2) if rate_val is not None else None,
+            breakeven=round(breakeven_val, 2) if breakeven_val is not None else None,
             gold_silver_ratio=gsr,
             signals=serialized_signals,
             dimension_scores=dim_scores,
@@ -2766,12 +2825,12 @@ class AnalysisPipeline:
         logger.debug(f"禁用步骤: {step_name}")
 
     # ------------------------------------------------------------------
-    # Step 6: 画像匹配
+    # Step 7: 画像匹配
     # ------------------------------------------------------------------
 
     def _step_profile_match(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
-        """Step 6: 投资者画像约束检查."""
-        logger.info("[6/9] 画像匹配...")
+        """Step 7: 投资者画像约束检查."""
+        logger.info("[7/9] 画像匹配...")
 
         profile, portfolio, _ = self._load_investor_data(result)
         result.investor_profile = profile
@@ -2781,8 +2840,10 @@ class AnalysisPipeline:
         gold_pct = self._portfolio_gold_pct(portfolio, current_price)
         total_funds = float((portfolio.get("limits") or {}).get("total_funds") or 200000)
         max_gold = float((portfolio.get("limits") or {}).get("max_gold_pct") or 80)
-        gold_value = (list((portfolio.get("positions") or {}).values())[0].get("grams", 0) * current_price
-                      if (portfolio.get("positions") or {}) else 0)
+        if 0 < max_gold <= 1:
+            max_gold *= 100
+        positions = list((portfolio.get("positions") or {}).values())
+        gold_value = sum(float(p.get("grams", 0)) for p in positions) * current_price
 
         result.profile_match = {
             "gold_pct": gold_pct,
@@ -2790,11 +2851,12 @@ class AnalysisPipeline:
             "total_funds": total_funds,
             "max_gold_pct": max_gold,
             "within_limits": gold_pct <= max_gold / 100,
-            "hard_stop_valid": True,  # portfolio.yaml has hard_stop field
+            "hard_stop_valid": all(float(p.get("hard_stop") or 0) > 0
+                                   for p in positions if float(p.get("grams", 0)) > 0),
         }
 
         logger.info(
-            f"[6/9] 画像匹配: 黄金占比 {gold_pct:.1%} | " +
+            f"[7/9] 画像匹配: 黄金占比 {gold_pct:.1%} | " +
             ("✅ 在限额内" if gold_pct <= max_gold / 100 else "⚠️ 接近/超出限额")
         )
 
@@ -2856,9 +2918,8 @@ class AnalysisPipeline:
             direction = str(decision.get("direction", "neutral"))
             position_pct = float(decision.get("position_pct", 0) or 0)
             ref_price = (
-                result.current_price
-                or result.minsheng_accumulation_price
-                or result.intl_price
+                result.minsheng_accumulation_price
+                or result.current_price
             )
             if ref_price > 0:
                 triggers = build_scenario_triggers(
@@ -2886,7 +2947,6 @@ class AnalysisPipeline:
             ref_price = float(
                 result.minsheng_accumulation_price
                 or result.current_price
-                or result.intl_price
                 or 0
             )
             # ATR: 与 _inject_atr_trailing_stop 相同数据源重算 (失败 fallback 0)
@@ -2994,10 +3054,25 @@ class AnalysisPipeline:
             logger.warning(f"[9/9] 目标区间矩阵生成失败: {e}")
 
         # 9.3 自动追踪 (原 _step_track)
-        if not ctx.skip_tracking:
+        if not ctx.skip_tracking and not settings.demo_mode and settings.enable_auto_tracking:
             try:
-                self._auto_track(result)
-                self._record_events(result)
+                record_scan(result)
+            except (OSError, ValueError) as exc:
+                logger.warning(f"决策快照写入失败: {exc}")
+            try:
+                position = (result.portfolio.get("positions") or {}).get("gold_jd") or {}
+                capture_rule_scan(
+                    result.doctrine_result, result.before_doctrine,
+                    result.minsheng_accumulation_price or None,
+                    timestamp=result.observed_at, sell_fee_pct=position.get("sell_fee_pct"),
+                    r037_action=result.r037_action,
+                )
+            except (OSError, TypeError, ValueError) as exc:
+                logger.warning(f"军规快照写入失败: {exc}")
+            try:
+                if result.gold_df.attrs.get("source") != "jd_ms":
+                    self._auto_track(result)
+                    result.prediction_id = self._record_events(result)
             except Exception as e:
                 logger.warning(f"[9/9] 自动追踪失败: {e}")
 

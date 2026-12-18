@@ -14,6 +14,7 @@ from loguru import logger
 
 from gold_miner.config import settings
 from gold_miner.data.base import DataFetcher, DataSourceMeta
+from gold_miner.data.gold_quality import domestic_history, matches_market, quote_time, valid_price
 from gold_miner.data.jdgold_client import fetch_accumulation_price as _jdgold_fetch_price
 from gold_miner.proxy import get_proxied_client
 
@@ -119,7 +120,7 @@ class JdAccumulationGoldFetcher(DataFetcher):
         #    当天已有记录也要刷新：积存金日线快照盘中多次变化（如早上 897 → 晚上 923），
         #    若只在本条缺失时补，ATR 移动止盈将基于过时价格计算，止损线无法随新高上移。
         df = self._load_history()
-        if df.empty or df["timestamp"].max().date() <= end.date():
+        if end.date() == datetime.now().date():
             df = self._backfill_with_latest(df)
 
         # 2. 如果本地历史条数仍不足 min_rows, 用 SGE 代理回填
@@ -143,12 +144,7 @@ class JdAccumulationGoldFetcher(DataFetcher):
                 columns=["timestamp", "open", "high", "low", "close", "volume", "source"]
             )
 
-        # 3. 时间过滤并排序
-        df = df[(df["timestamp"] >= pd.Timestamp(start)) &
-                (df["timestamp"] <= pd.Timestamp(end))]
-        df = df.sort_values("timestamp").reset_index(drop=True)
-
-        return self.validate(df)
+        return domestic_history(df, start, end, "京东积存金/SGE")
 
     def fetch_latest(self) -> pd.DataFrame:
         """抓取最近 5 天积存金数据."""
@@ -246,10 +242,10 @@ class JdAccumulationGoldFetcher(DataFetcher):
 
             kdf = fetch_sge_kline("day")
             if kdf is not None and not kdf.empty:
-                df = kdf.copy()
-                df["volume"] = df["volume"].fillna(0.0)
-                df["source"] = "sge_proxy"
-                return df
+                df = domestic_history(kdf, start, end, "jdgold/SGE")
+                if not df.empty:
+                    df["source"] = "sge_proxy"
+                    return df
         except Exception as e:
             logger.warning(f"jdgold SGE 日K获取失败: {e}")
 
@@ -271,8 +267,7 @@ class JdAccumulationGoldFetcher(DataFetcher):
                     "high": "high",
                 }
             )
-            df["timestamp"] = pd.to_datetime(df["timestamp"])
-            df["volume"] = 0.0
+            df = domestic_history(df, start, end, "AKShare/SGE")
             df["source"] = "sge_proxy"
             return df
         except Exception as e:
@@ -293,9 +288,12 @@ class JdAccumulationGoldFetcher(DataFetcher):
         # 1) jdgold 主源 (query_gold_analysis 免登录, 数据层集成 2026-08-13)
         try:
             quote = _jdgold_fetch_price(self.bank)
-            if quote:
+            if quote and matches_market(quote, domestic=True) and valid_price(quote.get("price"), domestic=True):
+                ts = quote_time(quote.get("tradeTime") or quote.get("updateTime") or quote.get("timestamp"))
+                if ts is None:
+                    raise ValueError("京东积存金报价时间无效")
                 return JdGoldPrice(
-                    timestamp=datetime.now(),
+                    timestamp=ts,
                     product_name=str(quote.get("name") or "京东积存金"),
                     price=float(quote["price"]),
                     change_pct=str(quote.get("change_pct") or ""),
@@ -323,8 +321,15 @@ class JdAccumulationGoldFetcher(DataFetcher):
 
         try:
             product = data["resultData"]["data"]
+            if "productId" in product and str(product["productId"]) != self.product_id:
+                return None
+            ts = quote_time(product.get("tradeTime") or product.get("updateTime") or product.get("timestamp"))
+            if ts is None or not matches_market(product, domestic=True):
+                return None
+            if not valid_price(product["minimumPriceValue"], domestic=True):
+                return None
             return JdGoldPrice(
-                timestamp=datetime.now(),
+                timestamp=ts,
                 product_name=str(product.get("productName", "京东积存金")),
                 price=float(product["minimumPriceValue"]),
                 change_pct=str(product.get("rateValue", "")),

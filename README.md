@@ -247,6 +247,8 @@ gold-miner scan --news --sentiment --deep
 
 ## 常用命令速查
 
+查阅[回测、账户风控与预测验收说明](docs/investment-validation.md)，了解五组合回放、账户对账、人民币归因、军规评价和样本外校准。
+
 ### 核心分析
 
 ```bash

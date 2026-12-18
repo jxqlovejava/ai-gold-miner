@@ -10,6 +10,7 @@ from gold_miner.signals.base import (
     SignalBundle,
     SignalStrength,
     hype_suppression_factor,
+    independent_evidence,
 )
 
 
@@ -34,7 +35,10 @@ class ScoringEngine:
         self.weights = weights or self.DEFAULT_WEIGHTS
 
     def score(self, bundle: SignalBundle) -> SignalBundle:
-        if not bundle.signals:
+        signals = independent_evidence(bundle.signals, events_only=True)
+        if not signals:
+            bundle.dim_scores = {}
+            bundle.weight_used = 0.0
             bundle.composite_score = 0.0
             bundle.confidence = 0.0
             return bundle
@@ -42,7 +46,7 @@ class ScoringEngine:
         # 维度内加权平均 — 按信号强度加权
         dim_weighted_sum: dict[str, float] = {}
         dim_weight_total: dict[str, float] = {}
-        for signal in bundle.signals:
+        for signal in signals:
             dim = signal.dimension
             w = self._STRENGTH_MAP.get(signal.strength, 1.0)
             dim_weighted_sum[dim] = dim_weighted_sum.get(dim, 0.0) + signal.score * w
@@ -55,7 +59,7 @@ class ScoringEngine:
 
         # 反带节奏压制：检出机构带节奏(metadata.heuristic)时压低情绪面方向分(向中性收敛)。
         # 因子由 base.hype_suppression_factor() 统一计算，与 dimension_direction_summary 展示口径一致。
-        hype_factor = hype_suppression_factor(bundle.signals)
+        hype_factor = hype_suppression_factor(signals)
         if hype_factor > 0 and "sentiment" in dim_avg:
             dim_avg["sentiment"] *= (1 - hype_factor)
             bundle.hype_suppression = hype_factor
@@ -80,12 +84,12 @@ class ScoringEngine:
         if weight_used > 0 and weight_used < 1.0:
             composite /= weight_used
 
-        signal_count = len(bundle.signals)
+        signal_count = len(signals)
         max_expected = 12
         confidence = min(signal_count / max_expected, 1.0)
 
-        bull_count = bundle.bullish_count()
-        bear_count = bundle.bearish_count()
+        bull_count = sum(s.score > 0 for s in signals)
+        bear_count = sum(s.score < 0 for s in signals)
         if bull_count + bear_count > 0:
             alignment = max(bull_count, bear_count) / (bull_count + bear_count)
             confidence = confidence * 0.5 + alignment * 0.5

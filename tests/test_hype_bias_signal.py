@@ -11,6 +11,8 @@ from gold_miner.signals.base import SignalDirection
 from gold_miner.signals.hype_bias_signal import HypeBiasConfig, HypeBiasSignalGenerator
 from gold_miner.storage.local import LocalFileStore
 
+_AS_OF = datetime(2026, 9, 17)  # Q3 2026，Q2 仍在最近两个季度内
+
 
 def _item(
     title: str = "",
@@ -299,7 +301,9 @@ class TestH7BankTargetFlipFlop:
 class TestH8WalkTalkMismatch:
     """H8 言行不一测试."""
 
-    def test_bullish_bank_with_selling_13f_outputs_bearish(self):
+    @patch("gold_miner.signals.hype_bias_signal.datetime", wraps=datetime)
+    def test_bullish_bank_with_selling_13f_outputs_bearish(self, mock_dt):
+        mock_dt.now.return_value = _AS_OF
         consensus = {
             "status": "ok",
             "total_banks": 7,
@@ -309,7 +313,7 @@ class TestH8WalkTalkMismatch:
         targets = [PriceTarget("Goldman Sachs", 3700, 3300, "Buy")]
         history = [
             {
-                "timestamp": datetime.now().isoformat(),
+                "timestamp": _AS_OF.isoformat(),
                 "quarter": "Q2 2026",
                 "institution": "Goldman Sachs Asset Management",
                 "ticker": "GLD",
@@ -366,7 +370,9 @@ class TestHypeBiasPersistence:
             assert args["institution"] == "Soros Fund"
             assert args["ticker"] == "GLD"
 
-    def test_is_recent_quarter(self):
+    @patch("gold_miner.signals.hype_bias_signal.datetime", wraps=datetime)
+    def test_is_recent_quarter(self, mock_dt):
+        mock_dt.now.return_value = _AS_OF
         gen = HypeBiasSignalGenerator(news_items=[], current_spot=3300)
         assert gen._is_recent_quarter("Q2 2026", 2) is True
         assert gen._is_recent_quarter("Q4 2025", 2) is False

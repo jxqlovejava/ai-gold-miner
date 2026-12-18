@@ -56,13 +56,7 @@ def _record_prediction_events(
     if current_price > 0 and silver_val and silver_val > 0:
         gsr = round(current_price / silver_val, 1)
 
-    dim_scores: dict[str, float] = {}
-    for dim in ["technical", "fundamental", "news", "sentiment", "smart_money"]:
-        signals = bundle.by_dimension(dim)
-        if signals:
-            dim_scores[dim] = round(sum(s.score for s in signals) / len(signals), 2)
-        else:
-            dim_scores[dim] = 0.0
+    dim_scores = dict(bundle.dim_scores)
 
     serialized_signals: list[dict] = []
     for s in bundle.signals:

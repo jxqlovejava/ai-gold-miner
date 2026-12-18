@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from tempfile import TemporaryDirectory
 
-from gold_miner.data.central_bank import CentralBankData, CentralBankFetcher
+from gold_miner.data.central_bank import WGC_GDT_URL, CentralBankData, CentralBankFetcher
 from gold_miner.data.economic_data import EconomicDataRecorder
 from gold_miner.storage.local import LocalFileStore
 
@@ -21,13 +21,14 @@ class FakeRecorder:
 class TestCentralBankFetcher:
     def test_persist_quarterly_data(self):
         recorder = FakeRecorder()
-        fetcher = CentralBankFetcher(url="test-url", recorder=recorder)
+        fetcher = CentralBankFetcher(recorder=recorder)
 
         data = CentralBankData(
             quarter="Q2 2026",
             net_purchases_tonnes=289.0,
             yoy_change_pct=0.62,
-            source_url="test",
+            source_url=WGC_GDT_URL,
+            source_tier="T0",
             fetched_at=datetime.now(),
         )
         fetcher._persist(data)
@@ -55,6 +56,7 @@ class TestCentralBankFetcher:
             assert len(loaded) == 1
             assert loaded[0].indicator == "central_bank_net_purchases"
             assert loaded[0].actual == 289.0
+            assert loaded[0].source_tier == "unverified"
 
     def test_fetch_parses_q2_url_and_merges_known_fields(self):
         """回归: WGC Q2 页(小写 q2-2026 URL)须解析为 Q2 2026，缺失字段用权威数据补全."""

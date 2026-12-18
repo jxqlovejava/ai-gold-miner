@@ -5,12 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import uuid
+from datetime import datetime, timedelta
 
 from loguru import logger
 
 from gold_miner.config import settings
+from gold_miner.data.gold_quality import matches_market, valid_price
+from gold_miner.data.spot_gold import SpotGoldFetcher
 from gold_miner.events.models import EventType, EvidenceSnapshot
 from gold_miner.events.store import EventStore
+from gold_miner.improvement.settlement import price_points
 from gold_miner.improvement.tracker import PredictionRecord, PredictionTracker
 from gold_miner.intelligence.analyzer import ArticleAnalyzer
 from gold_miner.intelligence.journal import ArticleJournal, ArticleRecord
@@ -96,16 +100,27 @@ def run_analyze(args: argparse.Namespace) -> None:
         )
         logger.info(f"预判已保存: {args.direction} (置信度: {args.confidence or 0.5:.0%})")
 
-        # 同步写入 PredictionTracker
-        if settings.enable_auto_tracking:
+        start = _record_article_prediction_events(
+            journal=journal,
+            record_id=record.id,
+            analysis=record,
+            direction=args.direction,
+            confidence=args.confidence or 0.5,
+            horizon_days=args.horizon or 7,
+            source_url=record.source_url,
+            title=record.title,
+        )
+        if start is not None and settings.enable_auto_tracking:
+            prediction_id, issued_at, current_price = start
             forecast_record = PredictionRecord(
-                id=record.id,
-                timestamp=record.created_at,
-                current_price=0.0,  # 由 resolve 时填写
+                id=prediction_id,
+                timestamp=issued_at,
+                current_price=current_price,
                 signals=[],
                 composite_score=record.sentiment_score,
                 confidence=args.confidence or 0.5,
                 direction=args.direction,
+                horizon_hours=24 * (args.horizon or 7),
                 position_pct=min(abs(record.sentiment_score) * 0.5, 0.5),
                 dimension_scores={"article_analysis": record.sentiment_score},
             )
@@ -216,31 +231,31 @@ def _ingest_and_analyze(input_str: str, is_url: bool = False, deep: bool = False
             )
             logger.info(f"LLM 预判已自动保存: {llm_dir} (置信度: {llm_conf:.0%})")
 
-            # 同步到 PredictionTracker
-            if settings.enable_auto_tracking:
-                forecast_record = PredictionRecord(
-                    id=record.id,
-                    timestamp=record.created_at,
-                    current_price=0.0,
-                    signals=[],
-                    composite_score=analysis.sentiment_score,
-                    confidence=llm_conf,
-                    direction=llm_dir,
-                    position_pct=min(abs(analysis.sentiment_score) * 0.5, 0.5),
-                    dimension_scores={"article_llm": analysis.sentiment_score},
-                )
-                PredictionTracker().record_prediction(forecast_record)
-
-            # EventStore: 记录文章预判 + 证据
-            _record_article_prediction_events(
+            start = _record_article_prediction_events(
+                journal=journal,
                 record_id=record.id,
                 analysis=analysis,
                 direction=llm_dir,
                 confidence=llm_conf,
                 horizon_days=llm_horizon,
-                reasoning=reasoning,
                 source_url=source_url,
+                title=analysis.summary,
             )
+            if start is not None and settings.enable_auto_tracking:
+                prediction_id, issued_at, current_price = start
+                forecast_record = PredictionRecord(
+                    id=prediction_id,
+                    timestamp=issued_at,
+                    current_price=current_price,
+                    signals=[],
+                    composite_score=analysis.sentiment_score,
+                    confidence=llm_conf,
+                    direction=llm_dir,
+                    horizon_hours=24 * float(llm_horizon),
+                    position_pct=min(abs(analysis.sentiment_score) * 0.5, 0.5),
+                    dimension_scores={"article_llm": analysis.sentiment_score},
+                )
+                PredictionTracker().record_prediction(forecast_record)
         else:
             logger.warning("LLM 分析失败，使用规则分析结果")
 
@@ -256,17 +271,45 @@ def _ingest_and_analyze(input_str: str, is_url: bool = False, deep: bool = False
     print(f"  gold-miner analyze --predict {record.id} --direction <bullish|bearish> --confidence <0.X>")
 
 
+def _article_start_price() -> float | None:
+    """只取预判前已收盘的上金所人民币/克日线，沿用国内行情的 7 天有效期。"""
+    now = datetime.now()
+    try:
+        history = SpotGoldFetcher().fetch(end=now, days=7)
+        if history.empty or not matches_market(history.attrs, domestic=True):
+            return None
+        if any(not matches_market(row, domestic=True) for row in history.to_dict("records")):
+            return None
+        for at, price in reversed(price_points(history, now)):
+            if now - at <= timedelta(days=7) and valid_price(price, domestic=True):
+                return price
+    except Exception as exc:
+        logger.warning(f"读取文章预判起价失败: {exc}")
+    return None
+
+
 def _record_article_prediction_events(
+    journal: ArticleJournal,
     record_id: str,
     analysis,
     direction: str,
     confidence: float,
     horizon_days: int,
-    reasoning: str = "",
+    title: str,
     source_url: str = "",
-) -> None:
-    """向 EventStore 写入文章情报预判事件."""
+) -> tuple[str, datetime, float] | None:
+    """记录预判与证据，追踪器共用事件的发出时间和起价。"""
+    current_price = _article_start_price()
+    if current_price is None:
+        journal.update(record_id, status="excluded_missing_price")
+        logger.warning(f"文章预判 {record_id} 缺少有效人民币/克起价，已排除追踪和结算")
+        return None
+
     store = EventStore()
+    # 首次预判兼容旧文章 ID，后续预判独立结算，不能改写第一次的期限。
+    prediction_id = record_id
+    if store.events_for(record_id) or any(r.id == record_id for r in PredictionTracker().load_all()):
+        prediction_id = uuid.uuid4().hex[:12]
 
     refs: list[dict] = []
     if source_url:
@@ -274,7 +317,7 @@ def _record_article_prediction_events(
             "ref_type": "article",
             "ref_id": record_id,
             "url": source_url,
-            "title": analysis.summary[:80] if analysis.summary else "",
+            "title": title[:80] if title else "",
         })
     for claim in analysis.claims[:5]:
         refs.append({
@@ -284,10 +327,11 @@ def _record_article_prediction_events(
             "description": claim.get("pattern", ""),
         })
 
-    store.append(
+    event = store.append(
         EventType.PREDICTION_MADE,
-        record_id,
+        prediction_id,
         {
+            "article_id": record_id,
             "direction": direction,
             "composite_score": round(analysis.sentiment_score, 4),
             "confidence": round(confidence, 4),
@@ -295,13 +339,13 @@ def _record_article_prediction_events(
             "horizon_days": horizon_days,
             "source": "article",
             "auto_resolve": horizon_days <= 7,
-            "current_price": 0.0,
+            "current_price": current_price,
         },
     )
 
     snapshot = EvidenceSnapshot.from_price_data(
-        prediction_id=record_id,
-        spot_gold=0.0,
+        prediction_id=prediction_id,
+        spot_gold=current_price,
         composite_score=round(analysis.sentiment_score, 4),
         confidence=round(confidence, 4),
         source_type="article",
@@ -319,11 +363,12 @@ def _record_article_prediction_events(
     )
     store.append(
         EventType.EVIDENCE_ATTACHED,
-        record_id,
+        prediction_id,
         {"snapshot": snapshot},
     )
 
-    logger.debug(f"EventStore 已记录文章预判: {record_id[:8]}... ({direction})")
+    logger.info(f"文章 {record_id} 已记录独立预测 {prediction_id}")
+    return prediction_id, event.timestamp, current_price
 
 
 def _print_analysis_result(analysis, text: str) -> None:

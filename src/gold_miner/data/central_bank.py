@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -53,13 +54,15 @@ class CentralBankData:
 
     quarter: str  # e.g. "Q1 2026"
     net_purchases_tonnes: float  # 净购金量 (吨)
-    yoy_change_pct: float  # 同比变化 (%)
+    yoy_change_pct: float | None  # 缺失与持平分开
     total_demand_tonnes: float | None = None  # 全球总需求 (吨)
     avg_price_usd: float | None = None  # 季度均价 (USD/oz)
     etf_flow_tonnes: float | None = None  # ETF 流量 (吨)
     bar_coin_tonnes: float | None = None  # 金条金币需求 (吨)
     source_url: str = ""
     fetched_at: datetime | None = None
+
+    source_tier: str = "unverified"
 
     @property
     def is_buying(self) -> bool:
@@ -101,38 +104,54 @@ class CentralBankFetcher:
         soup = BeautifulSoup(html, "html.parser")
         text = soup.get_text(separator=" ")
 
-        # 提取央行购金量 — 兼容多种页面措辞:
-        #   "Central banks bought 244t" / "net purchases of 244t" / "Central banks ... (289t)"
-        cb_match = re.search(
-            r"Central\s+banks?\s+(?:bought|purchased|added)\s+(\d+)\s*t",
-            text, re.IGNORECASE,
+        slug = re.fullmatch(
+            re.escape(GDT_INDEX_URL) + r"/gold-demand-trends-q([1-4])-(20\d{2})/?",
+            self.url, re.IGNORECASE,
         )
-        if not cb_match:
-            cb_match = re.search(
-                r"net\s+(?:purchases?|buying)\s+(?:of\s+)?(\d+)\s*t",
-                text, re.IGNORECASE,
-            )
-        if not cb_match:
-            cb_match = re.search(
-                r"central\s+banks.*?(\d{3,4})\s*t",
-                text, re.IGNORECASE,
-            )
+        if not slug:
+            logger.warning("WGC 报告来源或季度不明确")
+            return None
+        quarter = f"Q{slug[1]} {slug[2]}"
+        if self._quarter_to_observation_date(quarter) > datetime.now().date().isoformat():
+            return None
 
-        net_tonnes = float(cb_match.group(1)) if cb_match else 0.0
+        # 仅接受央行主语直接关联的吨数，避免跨段抓取 ETF、总需求或对比季度。
+        amounts: set[float] = set()
+        changes: set[float] = set()
+        for sentence in re.split(r"(?<!\d)\.|\.(?!\d)|[;!?\n]", soup.get_text(" ", strip=True)):
+            matches = list(re.finditer(
+                r"\bcentral[ -]banks?\s+(?:"
+                r"(?:bought|purchased|added|sold)\s+(?:a\s+net\s+(?:of\s+)?)?"
+                r"|(?:net\s+)?(?:purchases?|buying|sales?)\s*(?:(?:of|were|totalled|totaled)\s+|:\s*)?"
+                r"|made\s+(?:significant\s+)?gold\s+purchases\s+in\s+Q[1-4]\s*\()"
+                r"([+-]?\d+(?:\.\d+)?)\s*(?:t|tonnes?)\b",
+                sentence, re.IGNORECASE,
+            ))
+            if not matches:
+                continue
+            periods = re.findall(r"\bQ([1-4])(?:[ -](20\d{2}))?\b", sentence, re.I)
+            if any(q != slug[1] or (y and y != slug[2]) for q, y in periods):
+                return None
+            if len(re.findall(r"\d\s*(?:t|tonnes?)\b", sentence, re.I)) != len(matches):
+                return None
+            for match in matches:
+                amount = float(match[1])
+                if re.search(r"\b(?:sold|sales?)\b", match[0], re.I):
+                    amount = -abs(amount)
+                amounts.add(amount)
+            for change in re.findall(
+                r"([+-]?\d+(?:\.\d+)?)\s*%\s*(?:y/y|yoy|year.on.year)", sentence, re.I
+            ):
+                if change.startswith(("+", "-")) or float(change) == 0:
+                    changes.add(float(change) / 100)
 
-        # 同比变化
-        yoy_match = re.search(
-            r"(?:central\s+banks?\s*(?:bought|purchased).*?|net\s+purchases.*?)"
-            r"([+-]\d+%)\s*(?:y/y|yoy|year.on.year)",
-            text, re.IGNORECASE,
-        )
-        yoy_pct = 0.0
-        if yoy_match:
-            yoy_str = yoy_match.group(1).replace("%", "")
-            try:
-                yoy_pct = float(yoy_str) / 100
-            except ValueError:
-                yoy_pct = 0.0
+        if len(amounts) != 1 or len(changes) > 1:
+            logger.warning(f"{quarter} 央行净购金缺失或存在歧义，跳过")
+            return None
+        net_tonnes = amounts.pop()
+        yoy_pct = changes.pop() if changes else None
+        if not math.isfinite(net_tonnes) or (yoy_pct is not None and not math.isfinite(yoy_pct)):
+            return None
 
         # 总需求: "Total gold demand, including OTC, ... at 1,269t"
         demand_match = re.search(
@@ -170,30 +189,7 @@ class CentralBankFetcher:
         if bc_match:
             bar_coin = float(bc_match.group(1))
 
-        # 提取季度 — WGC URL slug 为小写且带连字符（如 "...-q2-2026"），须忽略大小写并跳过 "-"
-        # 旧实现大小写敏感 + 未处理连字符 → 匹配失败回退成硬编码 "Q1 2026"（Q2 数据被错误标记为 Q1）
-        q_match = re.search(r"[Qq]([1-4])(?:\s*|-)(?:20)?(\d{2})", self.url)
-        quarter = f"Q{q_match.group(1)} 20{q_match.group(2)}" if q_match else ""
-
-        # 若 scrape 未提取到某些字段（页面措辞变化），且抓取季度与已知最新季度一致，
-        # 用权威数据补全 — 避免持久化 "同比 +0%" 等错误字段。
-        if quarter and quarter == WGC_LATEST_QUARTER["quarter"]:
-            if yoy_pct == 0.0:
-                yoy_pct = WGC_LATEST_QUARTER["yoy_change_pct"]
-            if total_demand is None:
-                total_demand = WGC_LATEST_QUARTER["total_demand_tonnes"]
-            if avg_price is None:
-                avg_price = WGC_LATEST_QUARTER["avg_price_usd"]
-            if etf_flow is None:
-                etf_flow = WGC_LATEST_QUARTER["etf_flow_tonnes"]
-            if bar_coin is None:
-                bar_coin = WGC_LATEST_QUARTER["bar_coin_tonnes"]
-
-        logger.info(
-            f"央行购金数据: {quarter} 净购金 {net_tonnes}t "
-            f"(同比 {yoy_pct:+.0%})"
-        )
-
+        logger.info(f"央行购金数据: {quarter} 净购金 {net_tonnes}t")
         data = CentralBankData(
             quarter=quarter,
             net_purchases_tonnes=net_tonnes,
@@ -203,9 +199,15 @@ class CentralBankFetcher:
             etf_flow_tonnes=etf_flow,
             bar_coin_tonnes=bar_coin,
             source_url=self.url,
+            source_tier="T0",
             fetched_at=datetime.now(),
         )
         self._persist(data)
+        # 同一季度、同一净值的已知同比仅供展示，不作为本次抓取结果入库。
+        if (quarter == WGC_LATEST_QUARTER["quarter"]
+                and net_tonnes == WGC_LATEST_QUARTER["net_purchases_tonnes"]
+                and yoy_pct is None):
+            data.yoy_change_pct = WGC_LATEST_QUARTER["yoy_change_pct"]
         return data
 
     def _discover_latest_url(self) -> str | None:
@@ -241,6 +243,8 @@ class CentralBankFetcher:
         """将央行购金数据持久化到经济数据库."""
         try:
             observation_date = self._quarter_to_observation_date(data.quarter)
+            if not observation_date or not math.isfinite(data.net_purchases_tonnes):
+                return
             point = EconomicDataPoint(
                 indicator="central_bank_net_purchases",
                 release_date=datetime.now().strftime("%Y-%m-%d"),
@@ -250,12 +254,12 @@ class CentralBankFetcher:
                 previous=None,
                 unit="吨",
                 source="World Gold Council (WGC)",
-                source_tier="T0",
+                source_tier=data.source_tier,
                 impact="high",
-                # yoy 未知(新季度且未补全)时省略，不输出误导性的 "+0%"
+                # 同比缺失时省略，真零保留。
                 notes=(
                     f"全球央行季度净购金 {data.net_purchases_tonnes}t"
-                    + (f"，同比 {data.yoy_change_pct:+.0%}" if data.yoy_change_pct else "")
+                    + (f"，同比 {data.yoy_change_pct:+.0%}" if data.yoy_change_pct is not None else "")
                 ),
             )
             self._recorder.save(point)
@@ -279,6 +283,8 @@ class CentralBankFetcher:
             with get_proxied_client(timeout=20) as client:
                 resp = client.get(url, headers=HEADERS, follow_redirects=True)
                 resp.raise_for_status()
+                if str(resp.url).rstrip("/") != url.rstrip("/"):
+                    return None
         except httpx.HTTPError as e:
             logger.warning(f"WGC页面请求失败: {e}")
             return None
@@ -368,7 +374,7 @@ class CentralBankHistoryFetcher:
         """获取央行季度净购金历史序列."""
         try:
             latest = CentralBankFetcher().fetch()
-            if latest:
+            if latest and latest.source_tier == "T0":
                 records = list(self.KNOWN_QUARTERLY_DATA)
                 # 用最新抓取的数据覆盖/补充最后一期
                 if records[-1]["quarter"] == latest.quarter:
@@ -546,6 +552,7 @@ class MonthlyCentralBankFetcher:
 
         return {
             "status": "ok",
+            "is_fallback": any("fallback" in d.source for d in data_list),
             "total_monthly_tonnes": round(total, 1),
             "country_count": len(data_list),
             "significant_countries": len(significant),

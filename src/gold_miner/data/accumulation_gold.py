@@ -10,15 +10,14 @@ from loguru import logger
 
 from gold_miner.data.base import DataFetcher, DataSourceMeta
 from gold_miner.data.caching import DiskCache
+from gold_miner.data.gold_quality import domestic_history, matches_market, quote_time, valid_price
 from gold_miner.proxy import get_proxied_client
 from gold_miner.utils.http_fallback import _is_definitive_connect_error
 
 # 金衡盎司 → 克
-_OZ_TO_GRAM = 31.1035
+_OZ_TO_GRAM = 31.1034768
 # USD/CNY 汇率缓存: 新鲜窗口 (汇率日内波动 <1%, 6h 内直接复用)
 _FX_CACHE_TTL_SECONDS = 6 * 3600
-# 全部实时源失败时允许回退的陈旧窗口
-_FX_STALE_TTL_SECONDS = 7 * 24 * 3600
 # 汇率合理性区间: 越界视为脏数据 (历史上 USD/CNY 未离开过 6.0-7.4)
 _FX_SANITY_RANGE = (6.0, 7.4)
 _YAHOO_HEADERS = {
@@ -85,26 +84,8 @@ class AccumulationGoldFetcher(DataFetcher):
                     columns=["timestamp", "open", "high", "low", "close", "volume"]
                 )
 
-            # 列名标准化
-            df = df.rename(
-                columns={
-                    "date": "timestamp",
-                    "open": "open",
-                    "close": "close",
-                    "low": "low",
-                    "high": "high",
-                }
-            )
-            df["timestamp"] = pd.to_datetime(df["timestamp"])
-            df["volume"] = 0.0  # AKShare 不提供成交量
-
-            # 按时间过滤
-            df = df[(df["timestamp"] >= start) & (df["timestamp"] <= end)]
-            df = df.sort_values("timestamp").reset_index(drop=True)
-
-            return self.validate(
-                df[["timestamp", "open", "high", "low", "close", "volume"]]
-            )
+            df = df.rename(columns={"date": "timestamp"})
+            return domestic_history(df, start, end, "AKShare/SGE")
         except Exception as e:
             logger.warning(f"AKShare 积存金数据获取失败: {e}")
             return pd.DataFrame(
@@ -130,8 +111,7 @@ class AccumulationGoldFetcher(DataFetcher):
             dict: premium_pct (百分数, 非小数) / spot_cny_equivalent / accumulation_price /
                   usd_cny_rate / degraded / degraded_reason / timestamp
 
-            数据源不齐时返回 ``degraded=True`` 且 ``premium_pct=0.0`` —— 调用方须按
-            「未知」处理, 不得当作「零溢价」解读。
+            数据源不齐时返回 degraded=True 且 premium_pct=None。
         """
         try:
             # 获取最新 SGE Au99.99 价格
@@ -140,25 +120,24 @@ class AccumulationGoldFetcher(DataFetcher):
                 return self._premium_degraded(0.0, "sge_history_unavailable")
 
             accum_price = float(df["close"].iloc[-1])
+            if not valid_price(accum_price, domestic=True):
+                return self._premium_degraded(0, "invalid_domestic_price")
 
             # 获取汇率 (不可用时降级, 绝不用硬编码汇率凑数)
-            rate = spot_usd_cny if spot_usd_cny else self._fetch_usd_cny_rate()
-            if not rate:
+            rate = spot_usd_cny if spot_usd_cny is not None else self._fetch_usd_cny_rate()
+            if rate is None or not _FX_SANITY_RANGE[0] < rate < _FX_SANITY_RANGE[1]:
                 return self._premium_degraded(accum_price, "usd_cny_unavailable")
 
             # 获取国际金价 (XAU/USD)
             xau_price = self._fetch_xau_usd()
-            if xau_price is None:
+            if not valid_price(xau_price, domestic=False):
                 return self._premium_degraded(accum_price, "xau_usd_unavailable")
 
             # 国际金价换算为 人民币/克
             spot_cny_equivalent = xau_price * rate / _OZ_TO_GRAM
 
             # 溢价 = (积存金价格 - 等值国际金价) / 等值国际金价 * 100
-            if spot_cny_equivalent > 0:
-                premium_pct = (accum_price - spot_cny_equivalent) / spot_cny_equivalent * 100
-            else:
-                premium_pct = 0.0
+            premium_pct = (accum_price - spot_cny_equivalent) / spot_cny_equivalent * 100
 
             return {
                 "premium_pct": round(premium_pct, 4),
@@ -175,25 +154,23 @@ class AccumulationGoldFetcher(DataFetcher):
 
     @staticmethod
     def _premium_degraded(accumulation_price: float, reason: str) -> dict[str, Any]:
-        """溢价不可计算时的统一降级出口 (premium_pct 恒为 0, 语义是「未知」)."""
+        """缺失数据不参与数值运算。"""
         return {
-            "premium_pct": 0.0,
-            "spot_cny_equivalent": 0.0,
-            "accumulation_price": round(accumulation_price, 4),
+            "premium_pct": None,
+            "spot_cny_equivalent": None,
+            "accumulation_price": round(accumulation_price, 4) if accumulation_price else None,
             "usd_cny_rate": None,
             "degraded": True,
             "degraded_reason": reason,
             "timestamp": datetime.now(),
         }
 
-    # 同一 key 两个 TTL: 新鲜窗口内直接复用, 实时源全挂时放宽到陈旧窗口
     _fx_cache = DiskCache(key="usd_cny", ttl_seconds=_FX_CACHE_TTL_SECONDS)
-    _fx_stale_cache = DiskCache(key="usd_cny", ttl_seconds=_FX_STALE_TTL_SECONDS)
 
     def _fetch_usd_cny_rate(self) -> float | None:
         """获取美元/人民币汇率 (1 USD = ? CNY).
 
-        降级链: 6h 缓存 → 中行外汇牌价(akshare) → Yahoo ``CNY=X`` → 7 天陈旧缓存 → None.
+        降级链: 6h 缓存 → 外汇局中间价(akshare) → Yahoo ``CNY=X`` → None.
 
         全部源失败时返回 ``None`` 而不是硬编码回退值 —— 旧实现返回 7.2, 而 2026-12
         真实汇率约 6.67, 会把国际金价等值抬高 7.9%, 凭空造出约 -7.7% 的「沪金贴水」
@@ -203,8 +180,18 @@ class AccumulationGoldFetcher(DataFetcher):
         if cached:
             return float(cached)
 
+        rate = self.fetch_usd_cny_rate()
+        if rate is not None:
+            self._fx_cache.set(rate)
+            return rate
+
+        logger.error("USD/CNY 实时源与缓存均不可用, 溢价计算降级")
+        return None
+
+    def fetch_usd_cny_rate(self) -> float | None:
+        """仅使用有时标的源数据，跳过溢价专用缓存。"""
         for name, source in (
-            ("中行牌价", self._rate_from_boc),
+            ("外汇局中间价", self._rate_from_boc),
             ("Yahoo CNY=X", self._rate_from_yahoo_cny),
         ):
             try:
@@ -212,38 +199,29 @@ class AccumulationGoldFetcher(DataFetcher):
             except Exception as e:
                 logger.warning(f"USD/CNY 取数失败({name}): {e}")
                 continue
-            if rate:
-                self._fx_cache.set(rate)
+            if rate is not None and _FX_SANITY_RANGE[0] < rate < _FX_SANITY_RANGE[1]:
                 logger.info(f"USD/CNY={rate:.4f} (来源: {name})")
                 return rate
 
-        stale = self._fx_stale_cache.get()
-        if stale:
-            logger.warning(f"USD/CNY 实时源全部失败, 回退陈旧缓存汇率 {float(stale):.4f}")
-            return float(stale)
-
-        logger.error("USD/CNY 实时源与缓存均不可用, 溢价计算降级")
         return None
 
     @staticmethod
     def _rate_from_boc() -> float | None:
-        """中国银行外汇牌价 (akshare ``currency_boc_safe``).
-
-        ⚠️ 该表是「币种为列」的宽表, 值为 **100 美元兑人民币**, 例: 美元=670.53 → 6.7053.
-        旧实现按 ``df["货币"] == "美元"`` 筛行, 而 ``货币`` 列根本不存在 →
-        每次抛 ``KeyError: '货币'`` 静默走异常分支, 汇率取数从未成功过。
-
-        注意: 中行牌价含银行点差, 通常比市场中间价高约 0.5%, 会令算得的境内溢价
-        偏低约 0.5pp —— 解读沪金溢价时应把这 0.5pp 视为口径噪声而非真实价差。
-        """
+        """AKShare 转发 SAFE 中间价，美元列单位为每 100 美元兑人民币元数。"""
         import akshare as ak
 
         df = ak.currency_boc_safe()
-        if df is None or df.empty or "美元" not in df.columns:
+        if df is None or df.empty or not {"日期", "美元"}.issubset(df):
             return None
-        rate = float(df["美元"].iloc[-1]) / 100.0
+        dates = pd.to_datetime(df["日期"], errors="coerce")
+        if quote_time(dates.max(), timedelta(days=4)) is None:
+            return None
+        values = df.loc[dates == dates.max(), "美元"].unique()
+        if len(values) != 1:
+            return None
+        rate = float(values[0]) / 100.0
         if not _FX_SANITY_RANGE[0] < rate < _FX_SANITY_RANGE[1]:
-            logger.warning(f"中行牌价越界, 判为脏数据: {rate}")
+            logger.warning(f"外汇局中间价越界, 判为脏数据: {rate}")
             return None
         return rate
 
@@ -264,7 +242,11 @@ class AccumulationGoldFetcher(DataFetcher):
         if not result:
             return None
         meta = result.get("meta", {})
-        rate = meta.get("regularMarketPrice") or meta.get("previousClose")
+        if meta.get("symbol") != "CNY=X" or meta.get("currency") != "CNY":
+            return None
+        if quote_time(meta.get("regularMarketTime"), timedelta(days=4)) is None:
+            return None
+        rate = meta.get("regularMarketPrice")
         if rate is None:
             return None
         rate = float(rate)
@@ -303,21 +285,17 @@ class AccumulationGoldFetcher(DataFetcher):
                 else:
                     return None
 
-        result = data.get("chart", {}).get("result", [None])[0]
-        if not result:
+        results = data.get("chart", {}).get("result") or []
+        if not results:
             return None
-
-        meta = result.get("meta", {})
+        meta = results[0].get("meta", {})
+        if meta.get("symbol") not in {"=XAUUSD", "XAUUSD=X", "XAUUSD"}:
+            return None
+        if meta.get("currency") != "USD" or not matches_market(meta, domestic=False):
+            return None
         price = meta.get("regularMarketPrice")
-        if price is not None:
+        if quote_time(meta.get("regularMarketTime")) and valid_price(price, domestic=False):
             return float(price)
-
-        # 从报价数据中取最新收盘价
-        quotes = result.get("indicators", {}).get("quote", [{}])[0]
-        closes = quotes.get("close", [])
-        if closes:
-            return float(closes[-1])
-
         return None
 
     @staticmethod
@@ -326,7 +304,7 @@ class AccumulationGoldFetcher(DataFetcher):
         try:
             from gold_miner.data.spot_gold import SpotGoldFetcher
 
-            rows = SpotGoldFetcher()._fetch_jinjia_international()
+            rows = SpotGoldFetcher().fetch_international_quote()
         except Exception as e:
             logger.warning(f"jinjia 伦敦金兜底取数失败: {e}")
             return None

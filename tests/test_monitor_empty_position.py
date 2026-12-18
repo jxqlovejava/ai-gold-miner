@@ -80,9 +80,11 @@ def test_overnight_portfolio_line_skips_empty(monkeypatch):
     assert o._portfolio_line(980.0) is None
 
 
-def test_overnight_portfolio_line_normal(monkeypatch):
-    import yaml as _yaml
-    monkeypatch.setattr(_yaml, "safe_load", lambda *a, **k: POS)
+def test_overnight_portfolio_line_normal(tmp_path, monkeypatch):
+    private_dir = tmp_path / "data" / "private"
+    private_dir.mkdir(parents=True)
+    _write_portfolio(private_dir, grams=10.0)
+    monkeypatch.chdir(tmp_path)
     line = o._portfolio_line(980.0)
     assert line is not None
     assert "持仓" in line

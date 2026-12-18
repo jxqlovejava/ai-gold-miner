@@ -332,13 +332,12 @@ def _auto_settle_predictions() -> dict:
     """
     try:
         from gold_miner.improvement.tracker import PredictionTracker
-        from gold_miner.data.jd_accumulation_gold import JdAccumulationGoldFetcher
+        from gold_miner.data.spot_gold import SpotGoldFetcher
 
         tracker = PredictionTracker()
-        price_info = JdAccumulationGoldFetcher(bank="MS").fetch_price()
-        if not price_info:
+        if not tracker.list_unresolved():
             return {}
-        resolved = tracker.auto_resolve_stale(price_info.price, min_age_hours=24)
+        resolved = tracker.auto_resolve_stale(gold_df=SpotGoldFetcher().fetch(days=90))
         if resolved:
             correct = sum(1 for r in resolved if r.was_correct)
             logger.info(f"[incremental] 自动结算 {len(resolved)} 条预测, "

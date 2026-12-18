@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -73,7 +74,9 @@ class TestCotReportDateStamp:
         gen.fetcher = fetcher
         return gen
 
-    def test_stamps_data_date_on_every_signal(self) -> None:
+    @patch("gold_miner.signals.cot_signal.datetime", wraps=datetime)
+    def test_stamps_data_date_on_every_signal(self, mock_dt) -> None:
+        mock_dt.now.return_value = datetime(2026, 9, 17)
         # 2026-09-08 是当周 CFTC 的 as-of 周二 (周五发布)
         gen = self._gen(FakeCotFetcher(datetime(2026, 9, 8)))
         out = gen._stamp_report_date([_signal(), _signal("另一条")])

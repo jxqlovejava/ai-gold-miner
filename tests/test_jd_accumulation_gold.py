@@ -34,6 +34,7 @@ def sample_api_response() -> dict:
             "code": 0,
             "data": {
                 "minimumPriceValue": "917.75",
+                "tradeTime": datetime.now().astimezone().isoformat(),
                 "type": 1010,
                 "productName": "民生积存金",
                 "rateValue": "+0.24%",
@@ -187,6 +188,7 @@ def test_fetch_price_uses_jdgold_primary(monkeypatch, tmp_path):
         lambda bank: {
             "name": "民生积存金",
             "price": 958.97,
+            "timestamp": datetime.now().astimezone().isoformat(),
             "change_pct": "+0.04%",
             "change_amount": 0.42,
         },

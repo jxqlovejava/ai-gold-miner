@@ -1,17 +1,24 @@
 """预测追踪器 — 记录信号预测并结算实际结果.
 
 模式: 每次 scan 后自动保存 PredictionRecord (JSONL)，
-后续手动结算 (resolve) 实际价格后生成准确率数据。
+按预测时固定的期限匹配历史行情，支持手工结算。
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from gold_miner.improvement.settlement import (
+    DEFAULT_HORIZON_HOURS,
+    due_quote,
+    local_time,
+    price_points,
+)
 from gold_miner.storage import get_store
 
 # Directional correctness: any positive / negative move counts (matches EventStore resolver).
@@ -124,6 +131,13 @@ class PredictionRecord:
     invalidation_reason: str = ""
     calibrated_confidence: float | None = None  # 历史命中率校准后的置信度 (2026-08-26)
 
+    horizon_hours: float = DEFAULT_HORIZON_HOURS
+    observed_at: datetime | None = None
+
+    @property
+    def due_at(self) -> datetime:
+        return self.timestamp + timedelta(hours=self.horizon_hours)
+
 
 class PredictionTracker:
     """预测追踪器 — JSONL 持久化，与 TradeJournal 模式一致."""
@@ -141,26 +155,19 @@ class PredictionTracker:
                 data["timestamp"] = datetime.fromisoformat(data["timestamp"])
                 if data.get("resolved_at"):
                     data["resolved_at"] = datetime.fromisoformat(data["resolved_at"])
+                if data.get("observed_at"):
+                    data["observed_at"] = datetime.fromisoformat(data["observed_at"])
                 self.records.append(PredictionRecord(**data))
             except (KeyError, ValueError):
                 continue
 
     def record_prediction(self, record: PredictionRecord) -> None:
         record.direction = normalize_direction(record.direction)
-        # 置信度校准 (2026-08-26): 用历史同方向已结算命中率校准 confidence。
-        # 某方向样本 < MIN_CALIBRATION_SAMPLES 时保留原始 confidence (小样本不可靠)。
-        try:
-            from gold_miner.improvement.calibration import (
-                build_calibration,
-                calibrate_confidence,
-            )
+        from gold_miner.improvement.calibration import historical_confidence
 
-            table = build_calibration(self.records)
-            record.calibrated_confidence = calibrate_confidence(
-                record.direction, record.confidence, table
-            )
-        except Exception:
-            record.calibrated_confidence = record.confidence
+        if not isfinite(record.horizon_hours) or record.horizon_hours <= 0:
+            raise ValueError("预测期限必须为正数")
+        record.calibrated_confidence = historical_confidence(self.records, record)
         self.records.append(record)
         self._append(record)
         logger.info(
@@ -191,16 +198,16 @@ class PredictionTracker:
         actual_price: float,
         *,
         rewrite: bool = True,
+        observed_at: datetime | None = None,
+        resolved_at: datetime | None = None,
     ) -> PredictionRecord:
         """Settle a single unresolved record in place."""
+        if not all(isfinite(p) and p > 0 for p in (record.current_price, actual_price)):
+            raise ValueError("起始价和结算价必须为正数")
         record.actual_price = actual_price
-        record.resolved_at = datetime.now()
-        if record.current_price:
-            record.actual_return = (
-                (actual_price - record.current_price) / record.current_price
-            )
-        else:
-            record.actual_return = 0.0
+        record.observed_at = observed_at
+        record.resolved_at = resolved_at or datetime.now()
+        record.actual_return = (actual_price - record.current_price) / record.current_price
         record.was_correct = determine_correctness(
             record.direction, record.actual_return
         )
@@ -210,40 +217,49 @@ class PredictionTracker:
 
     def auto_resolve_stale(
         self,
-        current_price: float,
-        min_age_hours: float = 24,
-        horizons_hours: list | None = None,
+        current_price: float | None = None,
+        min_age_hours: float | None = None,
+        horizons_hours: list[float] | None = None,
+        *,
+        gold_df: Any = None,
+        price_history: Any = None,
+        now: datetime | None = None,
     ) -> list[PredictionRecord]:
-        """Auto-resolve unresolved, non-invalidated predictions older than min_age_hours.
-
-        If ``horizons_hours`` is provided, a record is resolved when its age reaches
-        the first horizon that it has exceeded (same effect as min age for the
-        smallest horizon). Default behaviour: resolve once when age >= min_age_hours.
-        """
-        now = datetime.now()
-        # If horizons provided, due when age exceeds any listed horizon; else use min_age_hours.
-        age_thresholds = (
-            [timedelta(hours=float(h)) for h in horizons_hours]
-            if horizons_hours
-            else [timedelta(hours=min_age_hours)]
-        )
-
-        newly_resolved: list[PredictionRecord] = []
+        """以记录自己的期限为准。仅显式使用旧年龄参数时兼容单价调用。"""
+        now = local_time(now or datetime.now())
+        if gold_df is not None:
+            price_history = gold_df
+        points = price_points(price_history, now)
+        legacy = price_history is None and (min_age_hours is not None or horizons_hours)
+        newly_resolved = []
         for record in self.records:
             if record.actual_price is not None or record.invalidated:
                 continue
-            age = now - record.timestamp
-            if not any(age >= t for t in age_thresholds):
+            if not isfinite(record.current_price) or record.current_price <= 0:
                 continue
-            self._settle(record, current_price, rewrite=False)
+            due = local_time(record.due_at)
+            if now < due:
+                continue
+            quote = due_quote(points, due)
+            if quote:
+                observed_at, price = quote
+            elif legacy and current_price and isfinite(current_price) and current_price > 0:
+                age = now - local_time(record.timestamp)
+                if age < timedelta(hours=min(horizons_hours or [min_age_hours or 0])):
+                    continue
+                # 单价兼容调用也不得跨过到期窗口。旧调用的年龄以秒为精度。
+                at = max(due, now.replace(microsecond=0))
+                if due_quote([(at, current_price)], due) is None:
+                    continue
+                observed_at, price = at, current_price
+            else:
+                continue
+            self._settle(record, price, rewrite=False, observed_at=observed_at, resolved_at=now)
             newly_resolved.append(record)
 
         if newly_resolved:
             self._rewrite()
-            logger.info(
-                f"自动结算 {len(newly_resolved)} 条过期预测 "
-                f"(price={current_price}, min_age_hours={min_age_hours})"
-            )
+            logger.info(f"自动结算 {len(newly_resolved)} 条到期预测")
         return newly_resolved
 
     def invalidate_prediction(
@@ -281,8 +297,8 @@ class PredictionTracker:
 
     def stats(self) -> dict[str, Any]:
         total = len(self.records)
-        resolved = self.list_resolved()
-        unresolved = self.list_unresolved()
+        resolved = [r for r in self.list_resolved() if not r.invalidated]
+        unresolved = [r for r in self.list_unresolved() if not r.invalidated]
         correct = sum(1 for r in resolved if r.was_correct)
 
         # Optional: accuracy excluding common unit-test fixtures.
@@ -306,4 +322,4 @@ class PredictionTracker:
         }
 
     def recent(self, n: int = 10) -> list[PredictionRecord]:
-        return sorted(self.records, key=lambda r: r.timestamp, reverse=True)[:n]
+        return sorted(self.records, key=lambda r: local_time(r.timestamp), reverse=True)[:n]

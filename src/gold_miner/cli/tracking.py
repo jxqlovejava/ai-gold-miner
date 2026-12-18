@@ -6,18 +6,27 @@ import argparse
 import uuid
 from dataclasses import asdict
 from datetime import datetime
+from math import isfinite
 
 from loguru import logger
 
 from gold_miner.data.macro import MacroDataFetcher
 from gold_miner.data.spot_gold import SpotGoldFetcher
 from gold_miner.improvement.analyzer import PerformanceAnalyzer
+from gold_miner.improvement.calibration import walk_forward_calibration
 from gold_miner.improvement.findings import FindingGenerator
-from gold_miner.improvement.tracker import PredictionRecord, PredictionTracker
+from gold_miner.improvement.tracker import (
+    PredictionRecord,
+    PredictionTracker,
+    normalize_direction,
+    predict_direction,
+)
 from gold_miner.signals.base import SignalBundle
 from gold_miner.signals.engine import ScoringEngine
 from gold_miner.signals.fundamental import FundamentalAnalyzer
 from gold_miner.signals.technical import TechnicalAnalyzer
+
+_DIRECTIONS = {"long": "看多", "short": "看空", "neutral": "观望"}
 
 
 def run_track(args: argparse.Namespace) -> None:
@@ -25,7 +34,7 @@ def run_track(args: argparse.Namespace) -> None:
     tracker = PredictionTracker()
 
     if args.resolve_id:
-        if not args.price:
+        if not args.price or not isfinite(args.price) or args.price <= 0:
             logger.error("结算预测需要 --price <实际价格>")
             return
         result = tracker.resolve_prediction(args.resolve_id, args.price)
@@ -44,19 +53,19 @@ def run_track(args: argparse.Namespace) -> None:
         if not records:
             print("暂无预测记录")
             return
-        print(f"{'ID':<14} {'时间':<18} {'方向':<8} {'价格':>10} {'结算价':>10} {'状态'}")
+        print(f"{'ID':<14} {'时间':<14} {'到期':<14} {'方向':<6} {'价格':>10} {'结算价':>10} {'状态'}")
         print("-" * 70)
         for r in records:
             status = "✓" if r.was_correct else "✗" if r.was_correct is False else "○"
             print(
-                f"{r.id:<14} {r.timestamp.strftime('%m-%d %H:%M'):<18} "
-                f"{r.direction:<8} {r.current_price:>10.2f} "
+                f"{r.id:<14} {r.timestamp:%m-%d %H:%M}  {r.due_at:%m-%d %H:%M}  "
+                f"{_DIRECTIONS[normalize_direction(r.direction)]:<6} {r.current_price:>10.2f} "
                 f"{r.actual_price if r.actual_price else '-':>10} {status}"
             )
         return
 
     # 手动记录预测
-    if not args.price:
+    if not args.price or not isfinite(args.price) or args.price <= 0:
         logger.error("手动记录需要 --price <当前价格>")
         return
 
@@ -80,17 +89,15 @@ def run_track(args: argparse.Namespace) -> None:
     engine = ScoringEngine()
     engine.score(bundle)
 
-    dim_scores: dict[str, float] = {}
-    for dim in ["technical", "fundamental", "news", "sentiment", "smart_money"]:
-        signals = bundle.by_dimension(dim)
-        dim_scores[dim] = round(sum(s.score for s in signals) / len(signals), 2) if signals else 0.0
+    dim_scores = dict(bundle.dim_scores)
 
-    direction = "buy" if bundle.composite_score > 0.2 else "sell" if bundle.composite_score < -0.2 else "hold"
+    direction = predict_direction(bundle.composite_score, bundle.confidence)
 
     record = PredictionRecord(
         id=uuid.uuid4().hex[:12],
         timestamp=datetime.now(),
         current_price=args.price,
+        horizon_hours=24 * getattr(args, "horizon", 1),
         signals=[asdict(s) for s in bundle.signals],
         composite_score=bundle.composite_score,
         confidence=bundle.confidence,
@@ -111,7 +118,7 @@ def run_review(args: argparse.Namespace) -> None:
 
     print()
     print("=" * 50)
-    print("         信号预测效能仪表盘")
+    print("         信号预测效能仪表盘（历史原口径，方向与观望可重叠）")
     print("=" * 50)
     print(f"  总预测: {result.total_predictions}  |  "
           f"已结算: {result.resolved_predictions}  |  "
@@ -130,10 +137,24 @@ def run_review(args: argparse.Namespace) -> None:
                   f"({d.correct}/{d.total})")
 
     if result.direction_accuracy:
-        print(f"\n  买卖方向准确率: "
-              f"买 {result.direction_accuracy.get('buy', 0):.1%} | "
-              f"卖 {result.direction_accuracy.get('sell', 0):.1%} | "
-              f"持 {result.direction_accuracy.get('hold', 0):.1%}")
+        rates = " | ".join(
+            f"{_DIRECTIONS[normalize_direction(side)]} {rate:.1%}"
+            for side, rate in result.direction_accuracy.items()
+        )
+        print(f"  方向准确率  {rates}")
+
+    report = walk_forward_calibration(predictions)
+    print(f"\n  滚动样本外校准（同期限同方向，最近 {report['window']} 条）")
+    print("  同组同发出日取首个已结算样本，涨幅≥1.5%看多，跌幅≥1.5%看空，其余观望。")
+    print(f"  有效 {report['n']} | 预热 {report['warmup']} | 排除 {report['excluded']}")
+    if report["n"]:
+        brier, acc = report["brier"], report["accuracy"]
+        print(f"  Brier（越低越好） 原始 {brier['raw']:.4f} | 校准 {brier['calibrated']:.4f} "
+              f"| 历史命中率 {brier['base_rate']:.4f} | 固定50% {brier['constant_50']:.4f}")
+        print(f"  同样本命中率  模型 {acc['model']:.1%} | 始终看多 {acc['long']:.1%} "
+              f"| 始终看空 {acc['short']:.1%} | 始终观望 {acc['neutral']:.1%}")
+    else:
+        print(f"  暂无样本外结果，每组需先结算 {report['min_samples']} 条。")
 
     if result.per_signal:
         print()

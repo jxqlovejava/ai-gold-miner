@@ -204,6 +204,42 @@ class DimensionConsensus:
     has_consensus: bool          # 是否达成共识
 
 
+def _evidence_key(sig: Signal) -> tuple[str, str]:
+    """跨维度按事件标识去重，兼容日历结果与近期事件的两种命名。"""
+    event_id = sig.metadata.get("event_id") or sig.metadata.get("event_key")
+    if event_id:
+        return "event_id", str(event_id)
+
+    name = sig.name.strip().replace("：", ":")
+    event_name = sig.metadata.get("event_name")
+    if event_name or sig.dimension in {"event", "recent_events"} or name.startswith(
+        ("事件结果:", "近期事件:")
+    ):
+        title = event_name or name.removeprefix("事件结果:").removeprefix("近期事件:")
+        return "event", str(title).strip().casefold()
+    return sig.dimension, name
+
+
+def independent_evidence(signals: list[Signal], *, events_only: bool = False) -> list[Signal]:
+    """同一事件保留绝对值最强的证据。正反同强则不计分，原始记录仍供核查。"""
+    strongest: dict[tuple[str, str], Signal] = {}
+    disputed: set[tuple[str, str]] = set()
+    for index, sig in enumerate(signals):
+        if not events_only and not sig.score:
+            continue
+        key = _evidence_key(sig)
+        if events_only and key[0] not in {"event", "event_id"}:
+            key = ("row", str(index))
+        prev = strongest.get(key)
+        if prev is None or abs(sig.score) > abs(prev.score):
+            strongest[key] = sig
+            disputed.discard(key)
+        elif sig.score and sig.score == -prev.score:
+            disputed.add(key)
+
+    return [sig for key, sig in strongest.items() if key not in disputed]
+
+
 @dataclass
 class SignalBundle:
     signals: list[Signal] = field(default_factory=list)
