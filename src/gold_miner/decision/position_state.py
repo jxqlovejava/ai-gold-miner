@@ -136,9 +136,7 @@ def is_same_wave_reduce(
     if (ref - reduce_d).days > 10:
         return False
     # 现价已反弹回到上次减仓价上方 → 重新武装(新波), 护栏解除
-    if reduce_price and current_price > float(reduce_price):
-        return False
-    return True
+    return not (reduce_price and current_price > float(reduce_price))
 
 
 def resolve_position_state(

@@ -53,9 +53,7 @@ def is_cn_trading_day(day: datetime) -> bool:
     # 调休补班日 → 交易日 (即使是周六/周日)
     if date_str in _CN_MAKEUP_WORKDAYS:
         return True
-    if bj.weekday() >= 5:  # 周六(5)/周日(6) 且非补班 → 非交易日
-        return False
-    return True
+    return bj.weekday() < 5  # 周六(5)/周日(6) 且非补班 → 非交易日
 
 
 def is_accumulation_trading_time(now: datetime) -> bool:

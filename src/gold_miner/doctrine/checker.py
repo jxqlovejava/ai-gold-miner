@@ -592,7 +592,7 @@ class DoctrineChecker:
         恒通过 (warn), 仅披露状态; 阻断逻辑由 resolve_position_state 落地.
         """
         rule = self._get_rule("check_same_wave_reduce_guard")
-        reduced = ctx.get("same_wave_reduced", None)
+        reduced = ctx.get("same_wave_reduced")
         action = decision.get("action") or decision.get("direction") or "unknown"
         if reduced:
             message = (
@@ -746,7 +746,6 @@ class DoctrineChecker:
         # 严重化：72h 内已出现多次加仓动作 → 连续追买
         escalated = violated and repeated_buy
 
-        passed = not violated
         if not violated:
             return RuleViolation(
                 rule=rule,
@@ -828,7 +827,6 @@ class DoctrineChecker:
             and near_range_high and smart_money_outflow and in_profit
         )
 
-        passed = not violated
         if not violated:
             return RuleViolation(
                 rule=rule,

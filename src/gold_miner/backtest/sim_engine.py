@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -158,13 +159,11 @@ class SimSandboxEngine:
 
         cost_basis = _num(account.get("costAvgPerGram"))
         atr_sig = None
-        try:
+        with contextlib.suppress(Exception):
             atr_sig = ATRTrailingStop(
                 atr_period=14, profit_multiplier=2.5, loss_multiplier=3.0,
                 cost_basis=cost_basis,
             ).calculate(df)
-        except Exception:
-            pass
 
         atr_action = atr_sig.action if atr_sig else "hold"
         atr_stop = float(atr_sig.stop_price) if atr_sig else 0.0

@@ -331,9 +331,7 @@ def _dedupe_event_results(results: list[Signal]) -> list[Signal]:
     for sig in results:
         key = _sig_name(sig).removeprefix("事件结果: ").removeprefix("近期事件: ")
         cur = best.get(key)
-        if cur is None:
-            best[key] = sig
-        elif sig.metadata.get("scheduled_at") and not cur.metadata.get("scheduled_at"):
+        if cur is None or sig.metadata.get("scheduled_at") and not cur.metadata.get("scheduled_at"):
             best[key] = sig
     return list(best.values())
 
@@ -492,7 +490,7 @@ def print_monitor(bundle: SignalBundle) -> None:
             ]
             print(f"  其余 {len(rest)} 个(仅名称):")
             for i in range(0, len(rest_names), 3):
-                print(f"    - " + "、".join(rest_names[i:i + 3]))
+                print("    - " + "、".join(rest_names[i:i + 3]))
         print()
 
 

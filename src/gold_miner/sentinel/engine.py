@@ -10,6 +10,15 @@ from pathlib import Path
 import yaml
 from loguru import logger
 
+# 交易日/交易时段判断 — 单一真相源 (2026-08-16 迁移至 gold_miner.data.trading_hours)
+# is_cn_trading_day / next_cn_trading_day 在此 re-export 以兼容旧引用
+from gold_miner.data.trading_hours import is_cn_trading_day as is_cn_trading_day
+from gold_miner.data.trading_hours import next_cn_trading_day
+
+# r036 同波二次破位判定 — 与 decision/position_state 共用同一真相 (2026-09-04)
+from gold_miner.decision.position_state import is_same_wave_reduce
+from gold_miner.decision.risk_lines import apply_derived_risk_lines, check_risk_line_drift
+
 from .models import (
     AlertLevel,
     ConditionalOrder,
@@ -22,14 +31,6 @@ from .models import (
 )
 from .orders import check_order_proximity, load_active_orders
 from .quotes import fetch_quotes
-
-# r036 同波二次破位判定 — 与 decision/position_state 共用同一真相 (2026-09-04)
-from gold_miner.decision.position_state import is_same_wave_reduce
-from gold_miner.decision.risk_lines import apply_derived_risk_lines, check_risk_line_drift
-
-# 交易日/交易时段判断 — 单一真相源 (2026-08-16 迁移至 gold_miner.data.trading_hours)
-# is_cn_trading_day / next_cn_trading_day 在此 re-export 以兼容旧引用
-from gold_miner.data.trading_hours import is_cn_trading_day, next_cn_trading_day
 
 BEIJING = timezone(timedelta(hours=8))
 

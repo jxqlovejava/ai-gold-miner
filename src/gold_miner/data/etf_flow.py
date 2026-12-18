@@ -263,6 +263,7 @@ class BtcEtfFlowFetcher(DataFetcher):
         """
         try:
             import threading
+
             import yfinance as yf
 
             if _YLIMIT_COOLDOWN.get() is not None:
@@ -436,6 +437,7 @@ class IntlGoldEtfFlowFetcher(DataFetcher):
         """
         try:
             import threading
+
             import yfinance as yf
 
             if _YLIMIT_COOLDOWN.get() is not None:

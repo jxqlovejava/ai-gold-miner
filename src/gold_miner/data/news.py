@@ -1,6 +1,7 @@
 """新闻数据抓取 — 多源聚合: NewsAPI / anysearch / 搜索引擎."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import threading
@@ -621,10 +622,8 @@ class JdjrNewsFetcher:
                 published_at = datetime.now()
                 ts = n.get("time")
                 if ts:
-                    try:
+                    with contextlib.suppress(ValueError):
                         published_at = datetime.fromisoformat(str(ts))
-                    except ValueError:
-                        pass
                 item = NewsItem(
                     title=title,
                     source=self.SOURCE,
@@ -823,7 +822,6 @@ class NewsFetcher:
             return merged
 
         # 2. 并行尝试 fallback 源 (jdjr / 搜索引擎多查询), 保留优先级取首个成功.
-        from concurrent.futures import ThreadPoolExecutor as _TPE
 
         def _try_jdjr() -> list[NewsItem]:
             # jdgold 官方黄金资讯兜底 (免登录, 中文快讯, E3 2026-08-13)
@@ -851,7 +849,7 @@ class NewsFetcher:
             return self.search_engine.fetch_from_bing("gold price news", max_results) or []
 
         # fallback 源并行; 拿首个成功即返回, 慢源不阻塞 (shutdown(wait=False) 不等待后台慢任务)
-        executor = _TPE(max_workers=3, thread_name_prefix="news-fallback")
+        executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="news-fallback")
         try:
             f_jdjr = executor.submit(_try_jdjr)
             f_se = executor.submit(_try_search_engine)
@@ -910,7 +908,7 @@ class NewsFetcher:
                 lambda qh: self._fetch_from_newsapi(qh[0], qh[1]),
                 [(q, h) for _, q, h in queries],
             ))
-        for (label, _q, _h), batch in zip(queries, batches):
+        for (label, _q, _h), batch in zip(queries, batches, strict=False):
             new_count = 0
             for item in batch:
                 if item.url and item.url not in seen_urls:
@@ -955,7 +953,7 @@ class NewsFetcher:
 
         merged: list[NewsItem] = []
         seen: set[str] = set()
-        for (label, _q, _f), batch in zip(themes, batches):
+        for (label, _q, _f), batch in zip(themes, batches, strict=False):
             new_count = 0
             for it in batch:
                 # 去重: URL 优先, 无 URL 用标题

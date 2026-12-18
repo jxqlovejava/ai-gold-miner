@@ -120,10 +120,9 @@ class LLMClient:
                 logger.warning(f"LLM API 认证错误 ({resp.status_code}): {resp.text[:200]}")
                 return None
             # 限流/服务端错误 → 瞬态, 退避重试
-            if resp.status_code in (429,) or resp.status_code >= 500:
-                if attempt < 2:
-                    _sleep_backoff(attempt)
-                    continue
+            if (resp.status_code in (429,) or resp.status_code >= 500) and attempt < 2:
+                _sleep_backoff(attempt)
+                continue
             # 兼容端点不支持 thinking 参数 (400/422, 错误含 thinking) → 去掉该字段重试一次
             if (
                 resp.status_code in (400, 422)

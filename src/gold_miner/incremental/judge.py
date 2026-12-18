@@ -217,7 +217,6 @@ def _rule_delta(baseline: dict, inputs: list[dict]) -> dict:
         delta, updated = "reverse", "bearish"
     else:
         return {"delta": "same", "delta_cn": "方向拉锯", "material": False}
-    b_dir = baseline.get("direction", "neutral")
     material = (delta == "reverse") or (delta == "reinforce" and up + down >= 2)
     return {
         "delta": delta, "delta_cn": "强化" if delta == "reinforce" else "反向",
@@ -331,8 +330,8 @@ def _auto_settle_predictions() -> dict:
     主动全量 scan), 准确率自动累积 → 系统可衡量自身判断对错.
     """
     try:
-        from gold_miner.improvement.tracker import PredictionTracker
         from gold_miner.data.spot_gold import SpotGoldFetcher
+        from gold_miner.improvement.tracker import PredictionTracker
 
         tracker = PredictionTracker()
         if not tracker.list_unresolved():

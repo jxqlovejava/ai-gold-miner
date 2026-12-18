@@ -200,14 +200,14 @@ class InvestmentBankTargetFetcher:
         # 评级方向 (2026-08-26): 投行「评级」是当前立场主信号, 目标价相对现价仅作空间参考。
         # 金价快速上涨时投行研报目标价更新慢, 目标价会滞后现价 → 按 upside 判多空会误判
         # (事故: 2026-08-25 目标价停在 $3300 基准, 现价 $4635, 7家评级全 Buy/Overweight 却被判「共识看空」)。
-        _BULLISH_RATINGS = {
+        bullish_ratings = {
             "buy", "overweight", "strong buy", "outperform", "add", "accumulate", "top pick",
         }
-        _BEARISH_RATINGS = {
+        bearish_ratings = {
             "sell", "underweight", "reduce", "underperform", "neutral-weight", "avoid",
         }
-        rating_bullish = sum(1 for t in targets if t.rating.strip().lower() in _BULLISH_RATINGS)
-        rating_bearish = sum(1 for t in targets if t.rating.strip().lower() in _BEARISH_RATINGS)
+        rating_bullish = sum(1 for t in targets if t.rating.strip().lower() in bullish_ratings)
+        rating_bearish = sum(1 for t in targets if t.rating.strip().lower() in bearish_ratings)
         rating_neutral = len(targets) - rating_bullish - rating_bearish
 
         # 目标价时效: 基准价(as_of_price) vs 现价偏离 >15% → 目标价滞后现价 (陈旧)

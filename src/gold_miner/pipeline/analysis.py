@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,16 +22,16 @@ from gold_miner.data.macro import MacroDataFetcher
 from gold_miner.data.news import NewsFetcher, NewsItem
 from gold_miner.data.sentiment import SentimentDataFetcher
 from gold_miner.data.spot_gold import SpotGoldFetcher
+from gold_miner.decision.agents import AgentOpinion, BearAgent, BullAgent, PortfolioManager
 from gold_miner.decision.attribution import record_scan, scan_components
 from gold_miner.decision.equity import account_equity
-from gold_miner.decision.agents import AgentOpinion, BearAgent, BullAgent, PortfolioManager
-from gold_miner.decision.market import MarketState, constrain_position, horizon_plan, market_state
 from gold_miner.decision.institutional_flow import (
     apply_institutional_outflow_gate,
     assess_institutional_flow,
     signals_indicate_etf_flow_available,
     signals_indicate_institutional_selling,
 )
+from gold_miner.decision.market import MarketState, constrain_position, horizon_plan, market_state
 from gold_miner.decision.position_state import describe_position_action, resolve_position_state
 from gold_miner.decision.risk import RiskCheck, RiskManager
 from gold_miner.doctrine import DoctrineChecker
@@ -64,9 +65,9 @@ from gold_miner.signals.fundamental import FundamentalAnalyzer
 from gold_miner.signals.institutional_signal import InstitutionalSignalGenerator
 from gold_miner.signals.jd_blogger_sentiment_signal import JdBloggerSentimentSignalGenerator
 from gold_miner.signals.jd_fund_bomb_signal import JdFundBombSignalGenerator
+from gold_miner.signals.ma_trend_gate import MaTrendGateSignal
 from gold_miner.signals.macro_pivot import MacroPivotSignalGenerator
 from gold_miner.signals.monitor_signal import MonitorSignalGenerator
-from gold_miner.signals.ma_trend_gate import MaTrendGateSignal
 from gold_miner.signals.news_signal import NewsSignalGenerator
 from gold_miner.signals.oil_signal import OilSignalGenerator
 from gold_miner.signals.recent_events import RecentEventSignalGenerator
@@ -613,14 +614,13 @@ class AnalysisPipeline:
         lookback_days 覆盖 hours 换算（hours//24 向上取整，默认 24h→1 天）。
         """
         try:
+
             from gold_miner.data.calendar import EventCalendar, EventImpact
-            from datetime import datetime, timezone
 
             if lookback_days is None:
                 lookback_days = max(1, -(-hours // 24))
             cal = EventCalendar()
             recent = cal.get_recent_events_with_results(lookback_days=lookback_days)
-            now = datetime.now(timezone.utc)
             high_types = {"fed_rate", "cpi", "pce", "nfp", "fomc", "ppi"}
             for e in recent:
                 et = getattr(e.event_type, "value", str(e.event_type)).lower()
@@ -639,7 +639,7 @@ class AnalysisPipeline:
         注意：这是启发式判断，供 r033/r034 提示用；方向性判定以写入时 gold_bias 为准。
         """
         try:
-            from gold_miner.data.calendar import EventCalendar, EventImpact
+            from gold_miner.data.calendar import EventCalendar
 
             cal = EventCalendar()
             recent = cal.get_recent_events_with_results(lookback_days=lookback_days)
@@ -660,15 +660,15 @@ class AnalysisPipeline:
         """近 hours 小时内是否已多次连续买入（用于 r033 重复追买警示，默认 24h）."""
         try:
             import re
+            from datetime import datetime, timedelta, timezone
             from pathlib import Path
-            from datetime import datetime, timezone, timedelta
 
             log_path = Path("data/private/trade_log.md")
             if not log_path.exists():
                 return False
             # 读取 jdgold 追记的 BUY_GOLD 行（近24h内 ≥2 笔买入）
             buys = 0
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             cst = timezone(timedelta(hours=8))  # trade_log 时间戳为北京时间 (UTC+8)
             for line in log_path.read_text().splitlines():
                 if "BUY_GOLD" not in line or "| COMPLETE |" not in line:
@@ -678,7 +678,7 @@ class AnalysisPipeline:
                 if not m:
                     continue
                 try:
-                    t = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=cst).astimezone(timezone.utc)
+                    t = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=cst).astimezone(UTC)
                 except ValueError:
                     continue
                 if (now - t).total_seconds() <= hours * 3600:
@@ -2128,10 +2128,8 @@ class AnalysisPipeline:
             hard_stop: float | None = None
             for pos in (portfolio.get("positions") or {}).values():
                 if isinstance(pos, dict) and pos.get("hard_stop"):
-                    try:
+                    with contextlib.suppress(TypeError, ValueError):
                         hard_stop = float(pos.get("hard_stop")) or hard_stop
-                    except (TypeError, ValueError):
-                        pass
             band_prices = [
                 float(b.get("price") or 0)
                 for b in bands
@@ -2291,8 +2289,6 @@ class AnalysisPipeline:
 
         sentiment = _score_dim("sentiment")
         smart = _score_dim("smart_money")
-        # 事件/消息面作为散户关注热度的代理
-        news = _score_dim("news")
 
         if sentiment is None:
             return "数据不足，本次跳过"
@@ -3028,8 +3024,8 @@ class AnalysisPipeline:
                 result.doctrine_ctx["scenario_transmission_ok"] = not warnings
                 if warnings and result.doctrine_result is not None:
                     try:
-                        from gold_miner.doctrine.rules import get_rule_by_id
                         from gold_miner.doctrine.models import RuleViolation
+                        from gold_miner.doctrine.rules import get_rule_by_id
 
                         rule = get_rule_by_id("r035")
                         violation = RuleViolation(

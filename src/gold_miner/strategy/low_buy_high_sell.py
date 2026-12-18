@@ -13,8 +13,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from loguru import logger
-
 
 @dataclass(frozen=True)
 class LowBuyHighSellSignal:
@@ -277,13 +275,16 @@ class LowBuyHighSellAdvisor:
                 signals.append("tactical_rebalance")
                 rule_ids.append("r020")
 
-        if config.get("high_sell", False) and rsi_value is not None and rsi_value > 80:
-            if cot_change is not None and cot_change < 0:
-                high_sell = True
-                reasons.append(f"估值/情绪极端: RSI {rsi_value:.0f} + COT 转流出 (情绪纪律)")
-                signals.append("tactical_extreme_sentiment")
-                # 注: 不标具体军规号——doctrine r030 实为「安全边际」, 情绪高抛非其裁决,
-                # 由 triggered_signals 标识即可 (2026-09-04 澄清 r030 id 漂移)
+        if (
+            config.get("high_sell", False)
+            and rsi_value is not None and rsi_value > 80
+            and cot_change is not None and cot_change < 0
+        ):
+            high_sell = True
+            reasons.append(f"估值/情绪极端: RSI {rsi_value:.0f} + COT 转流出 (情绪纪律)")
+            signals.append("tactical_extreme_sentiment")
+            # 注: 不标具体军规号——doctrine r030 实为「安全边际」, 情绪高抛非其裁决,
+            # 由 triggered_signals 标识即可 (2026-09-04 澄清 r030 id 漂移)
 
         if high_sell:
             action = "波段高抛"

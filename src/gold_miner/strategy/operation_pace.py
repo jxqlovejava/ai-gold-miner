@@ -105,7 +105,7 @@ def _max_dense_run(dates: list[date], gap_days: int = DENSE_GAP_DAYS) -> int:
         return 0
     dates = sorted(set(dates))
     best = cur = 1
-    for a, b in zip(dates, dates[1:]):
+    for a, b in zip(dates, dates[1:], strict=False):
         if (b - a).days <= gap_days:
             cur += 1
             best = max(best, cur)
