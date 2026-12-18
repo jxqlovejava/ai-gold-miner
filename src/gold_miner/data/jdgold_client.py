@@ -269,11 +269,10 @@ def fetch_sge_kline(k_type: str = "day", code: str = _SGE_CODE) -> Any | None:
         return None
     payload = data.get("data") or {}
     rows = payload.get("kLineDtoList") or []
-    if code == _SGE_CODE:
-        if not matches_market(payload, domestic=True) or any(
-            not matches_market(r, domestic=True) for r in rows
-        ):
-            return None
+    if code == _SGE_CODE and (not matches_market(payload, domestic=True) or any(
+        not matches_market(r, domestic=True) for r in rows
+    )):
+        return None
     if not rows:
         return None
     df = pd.DataFrame(

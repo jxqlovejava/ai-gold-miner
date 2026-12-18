@@ -21,9 +21,9 @@ def price_components(xau_usd_oz: float, usd_cny: float, sge_cny_g: float, bank_c
             and valid_price(sge_cny_g, domestic=True) and valid_price(bank_cny_g, domestic=True)):
         raise ValueError("归因价格量级异常，检查美元/盎司、美元兑人民币及人民币/克")
     parity = xau_usd_oz * usd_cny / OUNCE_GRAMS
-    return dict(xau_usd_oz=xau_usd_oz, usd_cny=usd_cny, sge_cny_g=sge_cny_g,
-                bank_cny_g=bank_cny_g, parity=parity, premium=sge_cny_g - parity,
-                bank_basis=bank_cny_g - sge_cny_g)
+    return {"xau_usd_oz": xau_usd_oz, "usd_cny": usd_cny, "sge_cny_g": sge_cny_g,
+                "bank_cny_g": bank_cny_g, "parity": parity, "premium": sge_cny_g - parity,
+                "bank_basis": bank_cny_g - sge_cny_g}
 
 
 def contributions(start: dict, end: dict) -> dict[str, float]:
@@ -79,11 +79,11 @@ def record_scan(result) -> None:
     timestamp = result.observed_at.isoformat()
     target = result.final_decision.get("target_gold_pct")
     if target is not None and 0 <= target <= 1 and result.current_price > 0:
-        _append(directory / "decision_history.csv", dict(
-            timestamp=timestamp, price_cny_g=result.current_price, target_gold_pct=target,
-            action=result.final_decision["action"], regime=result.market.name,
-            adaptive_score=result.bundle.composite_score, base_score=result.base_score,
-        ))
+        _append(directory / "decision_history.csv", {
+            "timestamp": timestamp, "price_cny_g": result.current_price, "target_gold_pct": target,
+            "action": result.final_decision["action"], "regime": result.market.name,
+            "adaptive_score": result.bundle.composite_score, "base_score": result.base_score,
+        })
     point = scan_components(result)
     if point:
         _append(directory / "cny_quotes.csv", {"timestamp": timestamp, **point})
