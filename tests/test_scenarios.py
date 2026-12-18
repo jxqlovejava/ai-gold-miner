@@ -320,3 +320,12 @@ class TestScenarioStore:
             assert loaded.strategy.overall_position == "增持"
             assert loaded.strategy.suggested_entry_zones == [2500.0, 2550.0]
             assert loaded.strategy.hedging_suggestions == ["买入美元看跌期权"]
+
+
+@pytest.mark.parametrize("response,reason", [("[]", "格式异常"), ("invalid", "格式异常"), (None, "未获取有效响应")])
+def test_bad_response_is_distinct_from_disabled_llm(response, reason):
+    with patch("gold_miner.scenarios.analyzer.LLMClient") as client:
+        client.return_value.enabled = True
+        client.return_value.chat.return_value = response
+        report = ScenarioAnalyzer().analyze("测试情景")
+        assert reason in report.probability_assessment

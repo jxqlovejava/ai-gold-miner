@@ -30,7 +30,7 @@ def run_longterm(args: argparse.Namespace) -> None:
         print(f"  {msg}")
 
     if not args.dry_run:
-        report = analysis.to_report_dict() if hasattr(analysis, "to_report_dict") else analysis
+        report = analysis.to_report_dict()
         summary = report.get("summary", {})
         print("\n--- 战略建议 ---")
         print(f"动作: {summary.get('action', '观望')}")

@@ -165,7 +165,7 @@ class Consultant:
                 user_question=question,
             )
 
-        best_intent = max(scores, key=scores.get)
+        best_intent = max(scores, key=scores.__getitem__)
         sum(len(INTENT_PATTERNS[k]) for k in INTENT_PATTERNS)
         confidence = min(scores[best_intent] / len(INTENT_PATTERNS[best_intent]) * 2, 1.0)
 
@@ -411,7 +411,7 @@ class Consultant:
             result = self.llm.analyze_article(text=prompt, rule_sentiment="neutral", rule_score=0)
             if result and not result.get("parse_error"):
                 polished = result.get("analysis", "")
-                if polished and len(polished) > 50:
+                if isinstance(polished, str) and len(polished) > 50:
                     return polished
         except Exception as e:
             logger.debug(f"LLM 润色失败: {e}")

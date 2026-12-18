@@ -42,7 +42,7 @@ class SentimentAnalyzer:
 
     def _ensure_intraday_bias(self) -> None:
         """如果 intraday_bias 列缺失，从 OHLCV 自动推算."""
-        if "intraday_bias" in self.au.columns:
+        if self.au is None or "intraday_bias" in self.au.columns:
             return
         try:
             if "open" in self.au.columns and "close" in self.au.columns:
@@ -57,7 +57,7 @@ class SentimentAnalyzer:
         """持仓量趋势 — 增仓看涨，减仓看跌."""
         signals: list[Signal] = []
         try:
-            if "open_interest" not in self.au.columns:
+            if self.au is None or "open_interest" not in self.au.columns:
                 return signals
             oi = self.au["open_interest"].dropna()
             if len(oi) < 5:
@@ -99,6 +99,8 @@ class SentimentAnalyzer:
     def _analyze_volume_price(self) -> list[Signal]:
         """量价关系 — 放量上涨=强势, 放量下跌=恐慌."""
         signals: list[Signal] = []
+        if self.au is None:
+            return signals
         try:
             close = self.au["close"]
             vol = self.au["volume"]
@@ -148,6 +150,8 @@ class SentimentAnalyzer:
     def _analyze_intraday_bias(self) -> list[Signal]:
         """日内偏差 — 连续收阳/收阴."""
         signals: list[Signal] = []
+        if self.au is None:
+            return signals
         try:
             bias = self.au.get("intraday_bias", pd.Series(dtype=float))
             if bias.empty or len(bias) < 5:

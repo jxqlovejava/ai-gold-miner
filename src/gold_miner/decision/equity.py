@@ -94,7 +94,7 @@ def _load_events(path: Path, as_of: date, warnings: list[str]) -> list[_Event]:
 
 
 def _load_prices(path: Path, as_of: date, warnings: list[str]) -> dict[date, float]:
-    prices = {}
+    prices: dict[date, float] = {}
     if path.exists():
         with path.open(encoding="utf-8-sig", newline="") as stream:
             for index, row in enumerate(csv.DictReader(stream), 2):

@@ -26,7 +26,7 @@ BEARISH_KEYWORDS: list[str] = [
     "避险消退", "避险降温",
 ]
 
-INTENSITY_MODIFIERS: dict[str, float] = {
+INTENSITY_MODIFIERS: dict[str, list[str]] = {
     "strong": ["必然", "毫无疑问", "强烈", "重大", "历史性", "确认", "已确定", "必将"],
     "moderate": ["预计", "可能", "或将", "有望", "面临", "或将", "大概率", "倾向于"],
     "weak": ["不排除", "需关注", "值得警惕", "或许", "也许", "未必", "尽管"],

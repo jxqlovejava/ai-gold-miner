@@ -6,6 +6,7 @@ import contextlib
 import os
 import sys
 from pathlib import Path
+from typing import TextIO
 
 from loguru import logger
 
@@ -21,7 +22,7 @@ class _ReportTee:
     （输出铁律）+ 文件完整留档两不误。
     """
 
-    def __init__(self, stream: object, report: object) -> None:
+    def __init__(self, stream: TextIO, report: TextIO) -> None:
         self._stream = stream
         self._report = report
 

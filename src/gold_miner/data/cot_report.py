@@ -256,9 +256,9 @@ class CotReportFetcher(DataFetcher):
         # 跨进程磁盘缓存 (COT 周频数据, 6h 内跨 scan 复用)
         disk = self._disk_cache.get()
         if disk is not None:
-            records = [_cot_record_from_dict(d) for d in disk]
-            CotReportFetcher._cftc_records_cache["gold"] = (now, records)
-            return records
+            disk_records = [_cot_record_from_dict(d) for d in disk]
+            CotReportFetcher._cftc_records_cache["gold"] = (now, disk_records)
+            return disk_records
 
         records: list[CotGoldData] | None = None
         try:

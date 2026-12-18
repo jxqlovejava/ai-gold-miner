@@ -334,14 +334,16 @@ class FactChecker:
     @classmethod
     def _load_cross_ref_cache(cls, query: str) -> list[str] | None:
         """读交叉验证缓存 (进程内 mem → 跨进程 disk)."""
-        mem = cls._cross_ref_mem.get()
-        if isinstance(mem, dict) and query in mem:
-            return mem[query]
-        disk = cls._cross_ref_disk.get()
-        if isinstance(disk, dict) and query in disk:
-            # 回填进程内, 加速同进程后续命中
-            cls._cross_ref_mem.set(disk)
-            return disk[query]
+        for cache in (cls._cross_ref_mem, cls._cross_ref_disk):
+            entries = cache.get()
+            if not isinstance(entries, dict):
+                continue
+            result = entries.get(query)
+            if isinstance(result, list) and all(isinstance(url, str) for url in result):
+                if cache is cls._cross_ref_disk:
+                    # 回填进程内, 加速同进程后续命中
+                    cls._cross_ref_mem.set(entries)
+                return result
         return None
 
     @classmethod

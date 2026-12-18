@@ -282,3 +282,13 @@ class TestConsultant:
     def test_closing_normal_position(self) -> None:
         closing = Consultant._closing(0.4, UserProfile())
         assert "长跑" in closing
+
+
+def test_conflicting_vix_does_not_reverse_retail_sentiment():
+    from gold_miner.advisor.sentiment_guard import SentimentGuard
+
+    infer = SentimentGuard._infer_retail_sentiment
+    assert infer(20, 12) == ("fearful", True)
+    assert infer(80, 35) == ("greedy", True)
+    assert infer(None, 12) == ("complacent", False)
+    assert infer(50, 35) == ("fearful", True)

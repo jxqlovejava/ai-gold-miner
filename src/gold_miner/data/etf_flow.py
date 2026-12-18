@@ -4,13 +4,16 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from loguru import logger
 
 from gold_miner.data.base import DataFetcher, DataSourceMeta
 from gold_miner.data.caching import DiskCache, TtlCache
+
+if TYPE_CHECKING:
+    from gold_miner.data.gld_holdings import GldHoldingsFetcher
 
 
 def _is_yf_rate_limited(err: Exception) -> bool:
@@ -80,8 +83,15 @@ class GoldEtfFlowFetcher(DataFetcher):
     _fetch_cache = TtlCache(ttl_seconds=600)
     _disk_cache = DiskCache(key="gold_etf", ttl_seconds=600)
 
-    def fetch(self, **kwargs: Any) -> pd.DataFrame:
+    def fetch(
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         """获取所有黄金ETF实时行情 (双层缓存去重: 进程内 TTL + 跨进程磁盘)."""
+        if start is not None or end is not None:
+            raise ValueError("该 ETF 接口仅提供最新快照，不支持历史区间")
         df = self._fetch_cache.get_or(
             lambda: self._disk_cache.get_or(self._fetch_impl)
         )
@@ -247,8 +257,15 @@ class BtcEtfFlowFetcher(DataFetcher):
     _fetch_cache = TtlCache(ttl_seconds=600)
     _disk_cache = DiskCache(key="btc_etf", ttl_seconds=21600)
 
-    def fetch(self, **kwargs: Any) -> pd.DataFrame:
+    def fetch(
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
         """获取比特币ETF行情 (双层缓存去重 + ticker 并行下载)."""
+        if start is not None or end is not None:
+            raise ValueError("该 ETF 接口仅提供最新快照，不支持历史区间")
         df = self._fetch_cache.get_or(
             lambda: self._disk_cache.get_or(self._fetch_impl)
         )
@@ -403,7 +420,7 @@ class IntlGoldEtfFlowFetcher(DataFetcher):
                 source_tier="T0",
             )
         )
-        self._holdings_fetcher = None  # lazy import GldHoldingsFetcher
+        self._holdings_fetcher: GldHoldingsFetcher | None = None  # lazy import GldHoldingsFetcher
 
     # 双层缓存: 进程内 TtlCache + 跨进程 DiskCache (yfinance 日频数据当天不变, 6h)
     _fetch_cache = TtlCache(ttl_seconds=600)
@@ -507,7 +524,7 @@ class IntlGoldEtfFlowFetcher(DataFetcher):
         """抓取最新数据."""
         return self.fetch()
 
-    def _get_holdings_fetcher(self):
+    def _get_holdings_fetcher(self) -> GldHoldingsFetcher:
         """Lazy-load GldHoldingsFetcher to avoid circular imports at module load."""
         if self._holdings_fetcher is None:
             from gold_miner.data.gld_holdings import GldHoldingsFetcher

@@ -250,8 +250,8 @@ class EventDrivenSignalGenerator:
         # 对 fast-evolving 过时事件降级: STRONG→MODERATE→WEAK
         # 信号索引与 events 一一对应 (generate_post_event_signals 保持顺序)
         for i, sig in enumerate(signals):
-            event = events_with_results[i] if i < len(events_with_results) else None
-            if event and event.needs_reverify:
+            source_event = events_with_results[i] if i < len(events_with_results) else None
+            if source_event and source_event.needs_reverify:
                 signals[i] = Signal(
                     name=sig.name,
                     dimension=sig.dimension,
@@ -316,7 +316,7 @@ _NUMBER_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
 _UNIT_MULT = {"万": 1e4, "亿": 1e8, "K": 1e3, "M": 1e6, "%": 1.0}
 
 
-def _extract_number(text: str) -> float | None:
+def _extract_number(text: str | None) -> float | None:
     """从事件结果文本中提取第一个数值，并换算中文/英文单位.
 
     事件 actual/forecast 常混入描述文本（如 "实际 +4.4万 (预期6.5-7.5万...)"），
@@ -377,13 +377,13 @@ def _classify_outcome(
         EventType.PPI,
         EventType.PMI,
     ):
-        a = _extract_number(actual)
-        f = _extract_number(forecast)
-        if a is None or f is None:
+        actual_value = _extract_number(actual)
+        forecast_value = _extract_number(forecast)
+        if actual_value is None or forecast_value is None:
             return "in_line"
-        if a > f * 1.005:
+        if actual_value > forecast_value * 1.005:
             return "above_forecast"
-        if a < f * 0.995:
+        if actual_value < forecast_value * 0.995:
             return "below_forecast"
         return "in_line"
 

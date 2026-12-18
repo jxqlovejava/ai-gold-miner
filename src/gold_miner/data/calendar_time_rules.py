@@ -365,9 +365,9 @@ def check_relative_anchors(events: Iterable[dict]) -> list[TimeCheckFinding]:
             continue
         same_month = [
             c for c in cpis
-            if _ev_date(c) is not None
-            and _ev_date(c).year == p_date.year
-            and _ev_date(c).month == p_date.month
+            if (c_date := _ev_date(c)) is not None
+            and c_date.year == p_date.year
+            and c_date.month == p_date.month
         ]
         if not same_month:
             continue  # 无同发布月 CPI, 无法配对校验

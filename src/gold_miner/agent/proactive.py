@@ -143,7 +143,7 @@ class ProactiveAgent:
     def task_closing(self) -> Briefing | None:
         try:
             b = self.briefer.closing()
-            logger.info(f"尾盘提醒: 占{b.briefer._last_briefing and 'ok' or 'simplified'}")
+            logger.info(f"尾盘提醒: {'ok' if self.briefer.latest else 'simplified'}")
             return b
         except Exception as e:
             logger.error(f"尾盘提醒失败: {e}")

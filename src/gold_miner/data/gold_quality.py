@@ -53,7 +53,8 @@ def shanghai_time(value: Any) -> datetime:
     ts = pd.Timestamp(value)
     if ts.tzinfo is not None:
         ts = ts.tz_convert("Asia/Shanghai").tz_localize(None)
-    return ts.to_pydatetime()
+    result: datetime = ts.to_pydatetime()
+    return result
 
 
 def quote_time(value: Any, max_age: timedelta = timedelta(minutes=30)) -> datetime | None:

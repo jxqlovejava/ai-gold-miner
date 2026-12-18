@@ -130,7 +130,7 @@ class AccumulationGoldFetcher(DataFetcher):
 
             # 获取国际金价 (XAU/USD)
             xau_price = self._fetch_xau_usd()
-            if not valid_price(xau_price, domestic=False):
+            if xau_price is None or not valid_price(xau_price, domestic=False):
                 return self._premium_degraded(accum_price, "xau_usd_unavailable")
 
             # 国际金价换算为 人民币/克

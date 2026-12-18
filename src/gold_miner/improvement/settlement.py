@@ -35,7 +35,7 @@ def price_points(history: Any, now: datetime) -> list[tuple[datetime, float]]:
     elif hasattr(history, "items"):
         history = history.items()
 
-    points = {}
+    points: dict[datetime, float] = {}
     conflicts = set()
     for row in history:
         try:

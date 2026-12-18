@@ -1,12 +1,19 @@
 """账户、风险、决策与事前留档集成测试。"""
 import json
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
 from gold_miner.config import settings
-from gold_miner.decision.attribution import contributions, price_components, record_scan, scan_components
+from gold_miner.decision.attribution import (
+    contributions,
+    price_components,
+    record_scan,
+    scan_components,
+)
 from gold_miner.decision.equity import account_equity
 from gold_miner.decision.market import constrain_position, horizon_plan, market_state
 from gold_miner.decision.risk import RiskManager
@@ -140,7 +147,7 @@ def test_tracker_and_evidence_same_issue_clock(tmp_path, monkeypatch):
 
 
 def test_missing_premium_is_not_flat(monkeypatch):
-    from gold_miner.data.accumulation_gold import AccumulationGoldFetcher, _OZ_TO_GRAM
+    from gold_miner.data.accumulation_gold import _OZ_TO_GRAM, AccumulationGoldFetcher
 
     feed = AccumulationGoldFetcher()
     monkeypatch.setattr(feed, "fetch_latest", lambda: pd.DataFrame({"close": [700]}))
@@ -163,6 +170,18 @@ def test_real_rates_are_lagged_and_monthly_values_are_not_daily():
     assert market_state(gold, rates.iloc[::30], days[-1]).rate_corr is None
 
 
+def test_blocked_ladder_shows_reason_and_hides_buy_orders(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    account = _account()
+    account["long_term"] = {"low_buy_bands": [{"price": 110, "grams": 2}]}
+    result = AnalysisResult(portfolio=account, current_price=100, final_decision={"action": "stop"})
+    AnalysisPipeline()._inject_low_buy_ladder(result)
+    output = capsys.readouterr().out
+    assert "禁用（最终风控或减仓约束）" in output
+    assert "建议档" not in output
+    assert result.r037_action is None
+
+
 def test_scan_from_debate_through_private_journals(tmp_path, monkeypatch):
     from gold_miner.data.jd_accumulation_gold import JdAccumulationGoldFetcher
     from gold_miner.events.store import EventStore
@@ -171,6 +190,11 @@ def test_scan_from_debate_through_private_journals(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(settings, "enable_auto_tracking", True)
     monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monitor = Mock()
+    monitor.evaluate_and_close.return_value = [(SimpleNamespace(name="测试监控"), "到达阈值")]
+    monkeypatch.setattr("gold_miner.advisor.monitor_evaluator.MonitorEvaluator", lambda: monitor)
+    info = Mock()
+    monkeypatch.setattr("gold_miner.pipeline.analysis.logger.info", info)
     monkeypatch.setattr(JdAccumulationGoldFetcher, "fetch", lambda *a, **kw: pd.DataFrame())
     pipeline = AnalysisPipeline()
 
@@ -187,6 +211,8 @@ def test_scan_from_debate_through_private_journals(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "_step_source_truth", lambda *_: None)
     result = pipeline.run(AnalysisContext(skip_dashboard=True, skip_notification=True, skip_alerts=True))
     assert result.bull_opinion and result.bear_opinion and result.doctrine_result
+    assert result.scenario_plan["monitors_triggered"] == 1
+    assert any("测试监控，到达阈值" in str(call) for call in info.call_args_list)
     assert result.final_decision["action"] == "stop"
     assert result.final_decision["position_pct"] == 1
     assert result.final_decision["delta_grams"] == -2

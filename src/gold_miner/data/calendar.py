@@ -705,8 +705,8 @@ class EventCalendar:
         self.events.append(event)
         self.events.sort(key=lambda e: e.scheduled_at)
         try:
-            with open(self._data_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(self._to_dict(event), ensure_ascii=False) + "\n")
+            with open(self._data_path, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(self._to_dict(event), ensure_ascii=False) + "\n")
         except OSError as e:
             logger.warning(f"写入日历文件失败: {e}")
 

@@ -15,9 +15,11 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Protocol
 
 import httpx
 from loguru import logger
@@ -600,7 +602,11 @@ def _has_ambiguity_signal(title: str) -> bool:
     return any(re.search(p, title) for p in _SEMANTIC_AMBIGUITY_PATTERNS)
 
 
-def _semantic_analyzer():
+class _SemanticAnalyzer(Protocol):
+    def classify_many(self, headlines: list[dict], /) -> dict[str, dict]: ...
+
+
+def _semantic_analyzer() -> _SemanticAnalyzer:
     """构建语义分析器 (惰性导入, 避免监控链路强制依赖 LLM)."""
     from .news_semantic import SemanticNewsAnalyzer
 
@@ -707,7 +713,7 @@ def fetch_gold_headlines() -> list[dict]:
     headlines: list[dict] = []
     now = time.time()
 
-    def _fetch(url: str, source: str, parser, headers=None) -> int:
+    def _fetch(url: str, source: str, parser: Callable[[httpx.Response, str], int], headers=None) -> int:
         try:
             h = headers or {"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn/"}
             resp = httpx.get(url, headers=h, timeout=8.0)
@@ -811,7 +817,7 @@ def fetch_gold_headlines() -> list[dict]:
 def analyze_headlines(
     headlines: list[dict],
     gold_change_pct: float = 0.0,
-    semantic: object | None = None,
+    semantic: _SemanticAnalyzer | None = None,
 ) -> list[dict]:
     """智能分析头条: 否定句过滤 + 时间过滤 + 语义去重 + 市场联动 + AI 语义推理.
 
@@ -979,7 +985,7 @@ def analyze_headlines(
         """合并 LLM 字段并应用确定性守卫. 返回告警 dict 或 None(丢弃)."""
         conf = llm.get("confidence", 0.0) if llm else 0.0
         llm_active = llm is not None and conf >= _LLM_CONF_THRESHOLD
-        if llm_active:
+        if llm is not None and llm_active:
             # AI 判定为纯提及 → 丢弃
             if llm.get("is_real_event") is False:
                 return None

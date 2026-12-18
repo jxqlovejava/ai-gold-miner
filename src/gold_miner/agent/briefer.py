@@ -154,7 +154,7 @@ class Briefer:
             if report.instruction:
                 score = 0.0  # composite_score 在 report.confidence 中
                 raw_action = getattr(report.instruction, "action", None)
-                action_str = str(raw_action.value) if hasattr(raw_action, "value") else str(raw_action or "hold")
+                action_str = str(getattr(raw_action, "value", raw_action or "hold"))
                 action = action_str if action_str in ("buy", "sell", "hold", "add", "reduce") else "hold"
         except Exception as e:
             logger.warning(f"完整管线运行失败，使用简化模式: {e}")

@@ -6,6 +6,8 @@ ATR/ADX 作为内部调节器，调节现有信号的 strength/score，不输出
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from typing import TypedDict
 
 import pandas as pd
 
@@ -13,6 +15,26 @@ from gold_miner.signals._price_utils import average_true_range
 from gold_miner.signals.base import Signal, SignalDirection, SignalStrength
 
 logger = logging.getLogger(__name__)
+
+
+class _ATRResult(TypedDict):
+    atr: float
+    atr_pct: float
+    volatility_regime: str
+
+
+class _ADXResult(TypedDict):
+    adx: float
+    plus_di: float
+    minus_di: float
+    trend_regime: str
+
+
+class _MACDResult(TypedDict):
+    macd: float
+    signal: float
+    histogram: float
+    crossover: str
 
 
 class TechnicalAnalyzer:
@@ -37,7 +59,7 @@ class TechnicalAnalyzer:
     # 共享价格工具
     # ------------------------------------------------------------------
 
-    def atr(self, period: int = 14) -> dict[str, float]:
+    def atr(self, period: int = 14) -> _ATRResult:
         """计算 ATR 及波动率区间.
 
         Returns:
@@ -131,7 +153,7 @@ class TechnicalAnalyzer:
             logger.debug("ADX 序列计算异常", exc_info=True)
             return None
 
-    def adx(self, period: int = 14) -> dict[str, float]:
+    def adx(self, period: int = 14) -> _ADXResult:
         """ADX 趋势强度.
 
         Returns:
@@ -210,9 +232,9 @@ class TechnicalAnalyzer:
         if avg_loss == 0 or pd.isna(avg_loss):
             return 100.0 if avg_gain > 0 else 50.0
         rs = avg_gain / avg_loss
-        return 100.0 - (100.0 / (1.0 + rs))
+        return float(100.0 - (100.0 / (1.0 + rs)))
 
-    def macd(self, fast: int = 12, slow: int = 26, signal: int = 9) -> dict[str, float]:
+    def macd(self, fast: int = 12, slow: int = 26, signal: int = 9) -> _MACDResult:
         if len(self.df) < slow + signal + 1:
             return {"macd": 0.0, "signal": 0.0, "histogram": 0.0, "crossover": "none"}
         ema_fast = self.df["close"].ewm(span=fast).mean()
@@ -646,10 +668,8 @@ class IntradayAnalyzer:
     # 指标计算
     # ------------------------------------------------------------------
 
-    def _last_point_dt(self):
+    def _last_point_dt(self) -> datetime | None:
         """末点时间 -> datetime; 解析失败返回 None."""
-        from datetime import datetime
-
         try:
             last = self.points[-1]
             return datetime.strptime(f"{last['date']} {last['time']}", "%Y-%m-%d %H:%M")
@@ -658,8 +678,6 @@ class IntradayAnalyzer:
 
     def _is_stale(self) -> bool:
         """末点距 now 超过阈值 (休市/接口延迟) -> 数据陈旧."""
-        from datetime import datetime
-
         last_dt = self._last_point_dt()
         if last_dt is None:
             return True

@@ -43,30 +43,30 @@ class CandlestickPatternDetector:
     @staticmethod
     def _body(row: pd.Series) -> float:
         """实体大小."""
-        return abs(row["close"] - row["open"])
+        return float(abs(row["close"] - row["open"]))
 
     @staticmethod
     def _upper_shadow(row: pd.Series) -> float:
         """上影线长度."""
-        return row["high"] - max(row["open"], row["close"])
+        return float(row["high"] - max(row["open"], row["close"]))
 
     @staticmethod
     def _lower_shadow(row: pd.Series) -> float:
         """下影线长度."""
-        return min(row["open"], row["close"]) - row["low"]
+        return float(min(row["open"], row["close"]) - row["low"])
 
     @staticmethod
     def _total_range(row: pd.Series) -> float:
         """K线总振幅."""
-        return row["high"] - row["low"]
+        return float(row["high"] - row["low"])
 
     @staticmethod
     def _is_green(row: pd.Series) -> bool:
-        return row["close"] > row["open"]
+        return bool(row["close"] > row["open"])
 
     @staticmethod
     def _is_red(row: pd.Series) -> bool:
-        return row["close"] < row["open"]
+        return bool(row["close"] < row["open"])
 
     def _ma(self, period: int = 20) -> pd.Series:
         """简单移动平均（用于判断趋势位置）."""

@@ -18,6 +18,7 @@ from loguru import logger
 
 from gold_miner.data.economic_data import EconomicDataPoint, EconomicDataRecorder
 from gold_miner.proxy import get_proxied_client
+from gold_miner.proxy.manager import SharedClient
 
 # WGC Gold Demand Trends 索引页 — fetch() 会自动从此页发现最新已发布季度报告 URL，
 # 无需每季度手动更新（消除「URL 停留旧季度 → 持续抓取/回退上季度数据」的根因，曾长期卡在 Q1 2026 的 244t）。
@@ -224,6 +225,8 @@ class CentralBankFetcher:
             best: tuple[int, int, str] | None = None  # (year, quarter, url)
             for a in soup.find_all("a", href=True):
                 href = a["href"]
+                if not isinstance(href, str):
+                    continue
                 m = re.search(r"gold-demand-trends-q([1-4])-(\d{4})/?$", href, re.IGNORECASE)
                 if not m:
                     continue
@@ -463,7 +466,7 @@ class MonthlyCentralBankFetcher:
     """
 
     # 重点监控国别及已知数据页URL模板
-    COUNTRIES = {
+    COUNTRIES: dict[str, dict[str, str | float]] = {
         "中国": {
             "code": "PBOC",
             "url": "http://www.pbc.gov.cn/zhengcehuobisi/11111/index.html",
@@ -501,10 +504,10 @@ class MonthlyCentralBankFetcher:
     STRONG_MONTHLY = 20.0        # 单月>20t = 强烈信号
 
     def __init__(self) -> None:
-        self._client: httpx.Client | None = None
+        self._client: SharedClient | None = None
 
     @property
-    def client(self) -> httpx.Client:
+    def client(self) -> SharedClient:
         if self._client is None:
             from gold_miner.proxy import get_proxied_client
             self._client = get_proxied_client(timeout=20)
@@ -647,7 +650,7 @@ class MonthlyCentralBankFetcher:
                 # （否则 2366t 总储备会被当成单月购金，信号荒谬）。
                 info = self.COUNTRIES["中国"]
                 period = info.get("data_period")
-                if period and "-" in period:
+                if isinstance(period, str) and "-" in period:
                     year, month = map(int, period.split("-", 1))
                 else:
                     year, month = datetime.now().year, datetime.now().month

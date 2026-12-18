@@ -9,7 +9,7 @@ import sys
 def run_web(args: argparse.Namespace) -> None:
     """启动 Streamlit Web 仪表盘."""
     try:
-        import streamlit.web.cli as stcli  # type: ignore[import-not-found]
+        import streamlit.web.cli as stcli
     except ImportError:
         print("错误：Web 仪表盘需要 streamlit。请运行：")
         print("  pip install -e \".[web]\"")

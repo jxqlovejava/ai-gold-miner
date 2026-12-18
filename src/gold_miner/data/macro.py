@@ -450,7 +450,7 @@ class MacroDataFetcher(DataFetcher):
     def fetch_vix(self) -> pd.DataFrame:
         """获取 CBOE 波动率指数 VIX — FRED series VIXCLS."""
         try:
-            return self.fetch("VIXCLS", "VIX")
+            return self.fetch(series_id="VIXCLS")
         except Exception:
             return pd.DataFrame(columns=["timestamp", "value"])
 

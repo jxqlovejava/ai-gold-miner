@@ -254,7 +254,8 @@ class DashboardFormatter:
             if conf < 0.05:
                 continue
             bar = "█" * int(conf * 20)
-            direction = "\U0001f7e2" if getattr(s, "gold_direction", "").value == "bullish" else "\U0001f534"
+            gold_dir = getattr(s, "gold_direction", "")
+            direction = "\U0001f7e2" if getattr(gold_dir, "value", gold_dir) == "bullish" else "\U0001f534"
             impact = getattr(s, "gold_impact_score", 0)
             btc_impact = getattr(s, "btc_impact_score", 0)
             btc_dir = getattr(s, "btc_direction", "")
@@ -281,8 +282,9 @@ class DashboardFormatter:
         print(f"{'='*60}")
 
         for e in events[:5]:
+            impact = getattr(e, "impact", "low")
             impact_icon = {"high": "\U0001f534", "medium": "\U0001f7e1", "low": "⚪"}.get(
-                getattr(e, "impact", None) and getattr(e, "impact", "low").value, "⚪"
+                getattr(impact, "value", impact), "⚪"
             )
             scheduled = getattr(e, "scheduled_at", None)
             time_str = scheduled.strftime("%m-%d %H:%M") if scheduled else "待定"

@@ -238,9 +238,11 @@ class ExtremeGuard:
                 time_horizon_months=1,
                 context={"target_asset": "黄金"},
             )
-            if report and report.probability is not None:
+            # 标准报告仅有文字评估，兼容提供数值概率的分析器。
+            probability = getattr(report, "probability", None)
+            if isinstance(probability, (int, float)):
                 # 融合两种估计
-                return round((base + report.probability) / 2, 2)
+                return round((base + probability) / 2, 2)
         except Exception as e:
             logger.debug(f"ScenarioAnalyzer 调用失败，使用基础概率: {e}")
 

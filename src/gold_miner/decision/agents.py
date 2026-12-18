@@ -219,15 +219,17 @@ class PortfolioManager:
             if not weak_score:
                 bearish_bias = True
 
+        final_position = round(position_pct, 2)
+        rounded_score = round(score, 2)
         result = {
             "direction": direction,
-            "position_pct": round(position_pct, 2),
+            "position_pct": final_position,
             "signal_type": _signal_type_from_final(position_pct, abs(score)),
             "risk_profile": risk_profile,
             # 风控按严格阈值比较，避免 0.504 提前舍入为 0.50 而漏报冲突。
             "bull_confidence": bull.confidence,
             "bear_confidence": bear.confidence,
-            "composite_score": round(score, 2),
+            "composite_score": rounded_score,
             "long_only": long_only,
             "bearish_bias": bearish_bias,
             "kelly": {
@@ -267,7 +269,7 @@ class PortfolioManager:
                 result["tp_weights"] = strategy_decision.tp_weights
             else:
                 result["direction"] = strat_dir
-                result["position_pct"] = round(
+                final_position = round(
                     min(strategy_decision.position_pct, max(position_pct, 0.01) * 1.1),
                     2,
                 )
@@ -282,17 +284,20 @@ class PortfolioManager:
         # 最终再保 long_only + 阈值，并按最终仓位重算 signal_type
         if long_only and result["direction"] == "short":
             result["direction"] = "neutral"
-        final_score = abs(float(result["composite_score"]))
+        final_score = abs(float(rounded_score))
+        strategy_reason = result.get("strategy_reason", "")
         if final_score < self.SCORE_THRESHOLD and result.get("strategy_objective") is None or (
             final_score < self.SCORE_THRESHOLD
-            and result.get("strategy_reason", "").startswith("[弱分未覆盖]")
+            and isinstance(strategy_reason, str)
+            and strategy_reason.startswith("[弱分未覆盖]")
         ):
             result["direction"] = "neutral"
-            result["position_pct"] = 0.0
+            final_position = 0.0
 
-        result["position_pct"] = round(float(result["position_pct"]), 2)
+        final_position = round(float(final_position), 2)
+        result["position_pct"] = final_position
         result["signal_type"] = _signal_type_from_final(
-            float(result["position_pct"]),
+            final_position,
             final_score,
         )
 

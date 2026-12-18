@@ -137,10 +137,15 @@ class ChanlunAnalyzer:
     @staticmethod
     def to_signal(points: list[ChanlunPoint]) -> dict:
         """长多信号映射。一买/二买/三买 → entry；其余 → exit。"""
-        entry, exit_ = [], []
+        entry: list[dict[str, str | float]] = []
+        exit_: list[dict[str, str | float]] = []
         for p in points:
-            item = {"kind": p.kind, "price": p.price, "dt": str(p.dt),
-                    "confidence": p.confidence}
+            item: dict[str, str | float] = {
+                "kind": p.kind,
+                "price": p.price,
+                "dt": str(p.dt),
+                "confidence": p.confidence,
+            }
             (entry if p.kind in ("一买", "二买", "三买") else exit_).append(item)
         return {"entry": entry, "exit": exit_}
 

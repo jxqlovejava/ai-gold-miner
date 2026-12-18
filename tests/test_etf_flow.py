@@ -395,3 +395,9 @@ class TestEtfFlowSignalGenerator:
                 assert "国内黄金ETF成交放量(proxy)" in names
                 assert "国际黄金ETF资金流入" in names
                 # btc_etf/cross_etf 维度 2026-08-21 禁用, 不再生成 BTC/金银背离信号
+
+
+@pytest.mark.parametrize("fetcher", [GoldEtfFlowFetcher, BtcEtfFlowFetcher])
+def test_snapshot_rejects_historical_range_before_lookup(fetcher):
+    with pytest.raises(ValueError, match="最新快照"):
+        fetcher().fetch(end=datetime(2024, 1, 1))

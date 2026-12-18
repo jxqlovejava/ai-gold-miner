@@ -61,7 +61,10 @@ def load_state() -> dict:
     if not DECISION_STATE_PATH.exists():
         return _empty_state()
     try:
-        return json.loads(DECISION_STATE_PATH.read_text(encoding="utf-8"))
+        state = json.loads(DECISION_STATE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("增量状态必须是 JSON 对象")
+        return state
     except Exception:
         logger.warning(f"[incremental] 读取 {DECISION_STATE_PATH} 失败, 重建空状态")
         return _empty_state()
@@ -180,8 +183,8 @@ def collect_event_inputs(absorbed: set[str]) -> list[dict]:
 
         cal = EventCalendar()
         events = cal.get_recent_events_with_results(lookback_days=EVENT_LOOKBACK_DAYS)
-    except Exception as e:
-        logger.warning(f"[incremental] 日历事件采集失败: {e}")
+    except Exception as exc:
+        logger.warning(f"[incremental] 日历事件采集失败: {exc}")
         return []
     out = []
     for e in events:

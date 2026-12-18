@@ -5,8 +5,9 @@ from __future__ import annotations
 import contextlib
 import re
 import uuid
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1859,7 +1860,7 @@ class AnalysisPipeline:
 
         返回 {"slug": ..., "model_name": ..., "factor": ..., "reason": ...} 或 None.
         """
-        rules: dict[str, Any] = {
+        rules: dict[str, Callable[[AnalysisResult], dict[str, Any] | None]] = {
             "margin-of-safety": lambda r: {
                 "factor": 0.80,
                 "reason": "安全边际：降低仓位为判断错误留缓冲",
@@ -2069,7 +2070,7 @@ class AnalysisPipeline:
             triggered = getattr(signal, "triggered", False)
 
             # 4. 覆盖 dashboard 止损位 + 标注移动止损
-            if stop_price > 0:
+            if stop_price > 0 and result.trade_decision is not None:
                 result.trade_decision.stop_loss = stop_price
                 result.trade_decision.trailing_stop = True
                 result.trade_decision.action_list.append(
@@ -2129,7 +2130,7 @@ class AnalysisPipeline:
             for pos in (portfolio.get("positions") or {}).values():
                 if isinstance(pos, dict) and pos.get("hard_stop"):
                     with contextlib.suppress(TypeError, ValueError):
-                        hard_stop = float(pos.get("hard_stop")) or hard_stop
+                        hard_stop = float(pos["hard_stop"]) or hard_stop
             band_prices = [
                 float(b.get("price") or 0)
                 for b in bands
@@ -2178,8 +2179,7 @@ class AnalysisPipeline:
                 or fd.get("action") in ("reduce", "stop")
             )
             if blocked:
-                sig.low_buy_suggestion = "禁用（最终风控或减仓约束）"
-                sig.low_buy_bands = []
+                sig = replace(sig, low_buy_suggestion="禁用（最终风控或减仓约束）", low_buy_bands=[])
             elif price_in_low_band and sig.stance == "build":
                 if sig.low_buy_suggestion.startswith("低吸触发"):
                     result.r037_action = "add"
@@ -2898,8 +2898,8 @@ class AnalysisPipeline:
             result.scenario_plan["monitors_triggered"] = len(triggered)
             if triggered:
                 logger.info(f"[9/9] Monitor 触发: {len(triggered)}个")
-                for t in triggered[:5]:
-                    logger.info(f"  触发: {t.get('name', 'unknown')}")
+                for monitor, reason in triggered[:5]:
+                    logger.info(f"  触发: {monitor.name}，{reason}")
         except Exception as e:
             logger.warning(f"[9/9] Monitor 检查失败: {e}")
 
@@ -3028,6 +3028,8 @@ class AnalysisPipeline:
                         from gold_miner.doctrine.rules import get_rule_by_id
 
                         rule = get_rule_by_id("r035")
+                        if rule is None:
+                            raise LookupError("未注册军规 r035")
                         violation = RuleViolation(
                             rule=rule,
                             passed=False,

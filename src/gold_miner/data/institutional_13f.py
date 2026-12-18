@@ -314,7 +314,7 @@ class Institutional13FFetcher:
             is_placeholder=d.get("is_placeholder", False),
         )
 
-    def _fetch_institution_changes_legacy(self) -> list[InstitutionPosition]:
+    def _fetch_institution_changes_legacy(self) -> list[InstitutionPosition] | None:
         """旧聚合站点路径 — 恒返回空 (whalewisdom 需登录), 保留供参考."""
         return self._fetch_from_aggregators()
 

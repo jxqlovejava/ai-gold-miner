@@ -94,7 +94,7 @@ def run_attribution(args) -> None:
     if not path.is_file():
         print("暂无人民币归因快照，需要两次同时具备国际金价、汇率、境内分时和银行报价的扫描")
         return
-    quotes = {}
+    quotes: dict[datetime, dict[str, float]] = {}
     with path.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):
             at = datetime.fromisoformat(row["timestamp"])

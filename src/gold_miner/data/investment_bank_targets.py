@@ -313,4 +313,4 @@ class InvestmentBankTargetFetcher:
 
         bullish = consensus["bullish_count"]
         bearish = consensus["bearish_count"]
-        return (bullish - bearish) / total
+        return float((bullish - bearish) / total)

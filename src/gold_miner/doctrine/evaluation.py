@@ -210,7 +210,9 @@ def evaluate_rules(
                 exit_price = bank[target][1]
                 exit_source = "bank_scan" if exit_price is not None else "bank_conflict"
         fee = scan.get("sell_fee_pct")
-        valid_fee = type(fee) in (float, int) and 0 <= fee < 100
+        fee_rate = (
+            fee / 100 if fee is not None and type(fee) in (float, int) and 0 <= fee < 100 else None
+        )
         for rid, action in scan["triggered"].items():
             if rid not in enabled or rid not in scan["checked"]:
                 continue
@@ -221,7 +223,7 @@ def evaluate_rules(
             actionable = rid == "r034" or action in SELL_ACTIONS or action in ("buy", "add") or (
                 rid == "r037" and action == "hold"
             )
-            if entry is not None and valid_fee and actionable:
+            if entry is not None and fee_rate is not None and actionable:
                 selected.add((rid, day))
             elif day in daily[rid]:
                 continue
@@ -232,20 +234,20 @@ def evaluate_rules(
                 status = "pending"
             elif entry is None or exit_price is None:
                 status = "missing_price"
-            elif not valid_fee:
+            elif fee_rate is None:
                 status = "missing_fee"
             else:
                 ratio = exit_price / entry
                 # 买入后到期卖出 / 现在卖出相对到期持仓市值，各扣一次卖出费。
                 # 正值表示遵循约束占优。r037 放行买入，r034 建议减仓。
                 if rid == "r037" and action in ("add", "hold"):
-                    edge = (ratio * (1 - fee / 100) - 1) * (1 if action == "add" else -1)
+                    edge = (ratio * (1 - fee_rate) - 1) * (1 if action == "add" else -1)
                 elif rid == "r034":
-                    edge = 1 - fee / 100 - ratio
+                    edge = 1 - fee_rate - ratio
                 elif action in ("buy", "add"):
-                    edge = 1 - ratio * (1 - fee / 100)
+                    edge = 1 - ratio * (1 - fee_rate)
                 elif action in SELL_ACTIONS:
-                    edge = ratio - (1 - fee / 100)
+                    edge = ratio - (1 - fee_rate)
                 status = "scored" if edge is not None else "no_action"
             daily[rid][day] = {
                 "timestamp": scan["timestamp"], "target": target.isoformat(),

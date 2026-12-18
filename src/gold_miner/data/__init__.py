@@ -6,47 +6,75 @@
 from __future__ import annotations
 
 try:
-    from gold_miner.data.accumulation_gold import AccumulationGoldFetcher
+    from gold_miner.data.accumulation_gold import (
+        AccumulationGoldFetcher as _AccumulationGoldFetcher,
+    )
 except ImportError:
-    AccumulationGoldFetcher = None  # type: ignore[assignment]
+    AccumulationGoldFetcher: type[_AccumulationGoldFetcher] | None = None
+else:
+    AccumulationGoldFetcher = _AccumulationGoldFetcher
 
 try:
     from gold_miner.data.central_bank import (
-        CentralBankData,
-        CentralBankFetcher,
-        CentralBankHistoryFetcher,
+        CentralBankData as _CentralBankData,
+    )
+    from gold_miner.data.central_bank import (
+        CentralBankFetcher as _CentralBankFetcher,
+    )
+    from gold_miner.data.central_bank import (
+        CentralBankHistoryFetcher as _CentralBankHistoryFetcher,
     )
 except ImportError:
-    CentralBankData = None  # type: ignore[assignment]
-    CentralBankFetcher = None  # type: ignore[assignment]
-    CentralBankHistoryFetcher = None  # type: ignore[assignment]
+    CentralBankData: type[_CentralBankData] | None = None
+    CentralBankFetcher: type[_CentralBankFetcher] | None = None
+    CentralBankHistoryFetcher: type[_CentralBankHistoryFetcher] | None = None
+else:
+    CentralBankData = _CentralBankData
+    CentralBankFetcher = _CentralBankFetcher
+    CentralBankHistoryFetcher = _CentralBankHistoryFetcher
 
 try:
-    from gold_miner.data.fiscal import FiscalDataFetcher, FiscalSnapshot
+    from gold_miner.data.fiscal import FiscalDataFetcher as _FiscalDataFetcher
+    from gold_miner.data.fiscal import FiscalSnapshot as _FiscalSnapshot
 except ImportError:
-    FiscalDataFetcher = None  # type: ignore[assignment]
-    FiscalSnapshot = None  # type: ignore[assignment]
+    FiscalDataFetcher: type[_FiscalDataFetcher] | None = None
+    FiscalSnapshot: type[_FiscalSnapshot] | None = None
+else:
+    FiscalDataFetcher = _FiscalDataFetcher
+    FiscalSnapshot = _FiscalSnapshot
 
 try:
-    from gold_miner.data.long_term_aggregator import LongTermDataAggregator, LongTermDataBundle
+    from gold_miner.data.long_term_aggregator import (
+        LongTermDataAggregator as _LongTermDataAggregator,
+    )
+    from gold_miner.data.long_term_aggregator import LongTermDataBundle as _LongTermDataBundle
 except ImportError:
-    LongTermDataAggregator = None  # type: ignore[assignment]
-    LongTermDataBundle = None  # type: ignore[assignment]
+    LongTermDataAggregator: type[_LongTermDataAggregator] | None = None
+    LongTermDataBundle: type[_LongTermDataBundle] | None = None
+else:
+    LongTermDataAggregator = _LongTermDataAggregator
+    LongTermDataBundle = _LongTermDataBundle
 
 try:
-    from gold_miner.data.macro import MacroDataFetcher
+    from gold_miner.data.macro import MacroDataFetcher as _MacroDataFetcher
 except ImportError:
-    MacroDataFetcher = None  # type: ignore[assignment]
+    MacroDataFetcher: type[_MacroDataFetcher] | None = None
+else:
+    MacroDataFetcher = _MacroDataFetcher
 
 try:
-    from gold_miner.data.polymarket import PolymarketFetcher
+    from gold_miner.data.polymarket import PolymarketFetcher as _PolymarketFetcher
 except ImportError:
-    PolymarketFetcher = None  # type: ignore[assignment]
+    PolymarketFetcher: type[_PolymarketFetcher] | None = None
+else:
+    PolymarketFetcher = _PolymarketFetcher
 
 try:
-    from gold_miner.data.spot_gold import SpotGoldFetcher
+    from gold_miner.data.spot_gold import SpotGoldFetcher as _SpotGoldFetcher
 except ImportError:
-    SpotGoldFetcher = None  # type: ignore[assignment]
+    SpotGoldFetcher: type[_SpotGoldFetcher] | None = None
+else:
+    SpotGoldFetcher = _SpotGoldFetcher
 
 __all__ = [
     "AccumulationGoldFetcher",

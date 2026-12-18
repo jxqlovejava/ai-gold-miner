@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from math import isfinite
 from typing import Any
 
@@ -147,7 +147,7 @@ def _samples(records: list[Any]) -> list[_Sample]:
             continue
     # 同批结算按发出时间及方向稳定排序，文件顺序不能决定滚动窗口边界。
     # 按结算顺序锁定当时首个可用样本。晚到记录即使发出更早也不能挤掉历史训练样本。
-    first = {}
+    first: dict[tuple[date, str, float], _Sample] = {}
     for s in sorted(samples, key=lambda s: (s.resolved, s.issued, s.direction)):
         first.setdefault((s.issued.date(), s.direction, s.horizon), s)
     return list(first.values())

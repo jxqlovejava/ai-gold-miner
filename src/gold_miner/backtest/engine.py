@@ -128,7 +128,7 @@ class BacktestEngine:
             if not orders:
                 raise ValueError("区间内无可在下一交易日执行的事前决策")
             start = min(orders)
-            system = (orders.get(i) for i in range(start, len(prices)))
+            system: Iterable[float | None] = (orders.get(i) for i in range(start, len(prices)))
         else:
             if signal_fn is None or len(prices) <= WARMUP:
                 raise ValueError(f"代理策略需要信号函数及至少 {WARMUP + 1} 根日线")

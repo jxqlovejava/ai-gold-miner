@@ -79,7 +79,7 @@ def horizon_plan(bundle: SignalBundle, gate: dict, state: MarketState) -> dict:
             return "数据不足"
         return "看多" if score >= 0.15 else "看空" if score <= -0.15 else "观望"
 
-    gate_state = gate.get("state")
+    gate_state = gate.get("state", "")
     core = {"bull": "允许评估配置", "bear": "暂停扩大配置"}.get(gate_state, "等待趋势确认")
     medium = mean(("fundamental", "smart_money", "technical"))
     short = mean(("event", "news", "sentiment", "anomaly", "polymarket"))

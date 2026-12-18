@@ -362,6 +362,6 @@ class BacktestEngine:
             if days < 1:
                 days = 1
             total_ret = (end_val - start_val) / start_val
-            return ((1 + total_ret) ** (365 / days) - 1) * 100
+            return float(((1 + total_ret) ** (365 / days) - 1) * 100)
         except Exception:
             return 0.0

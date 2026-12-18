@@ -91,8 +91,9 @@ class PerformanceAnalyzer:
         for p in resolved:
             for dim, score in p.dimension_scores.items():
                 dim_scores[dim].append(score)
-                is_correct = score > 0 and p.actual_return and p.actual_return > 0 or \
-                             score < 0 and p.actual_return and p.actual_return < 0
+                is_correct = p.actual_return is not None and (
+                    score > 0 and p.actual_return > 0 or score < 0 and p.actual_return < 0
+                )
                 dim_correct[dim].append(is_correct)
 
         result: list[PerDimensionAccuracy] = []
@@ -123,8 +124,7 @@ class PerformanceAnalyzer:
                 name = s.get("name", "")
                 dim = s.get("dimension", "")
                 direction = s.get("direction", "")
-                correct = self._signal_correct(direction, p.actual_return)
-                sig_correct[(name, dim)].append(correct)
+                sig_correct[(name, dim)].append(self._signal_correct(direction, p.actual_return))
 
         result: list[PerSignalAccuracy] = []
         for (name, dim), corrects in sorted(sig_correct.items(), key=lambda x: -len(x[1])):

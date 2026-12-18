@@ -67,6 +67,8 @@ class InstitutionalSignalGenerator:
     def _bank_target_signals(self) -> list[Signal]:
         """投行目标价共识信号."""
         signals: list[Signal] = []
+        if self.current_spot is None:
+            return signals
         try:
             consensus = self.bank_fetcher.fetch_consensus(self.current_spot)
             if consensus.get("status") != "ok":
@@ -470,9 +472,12 @@ class InstitutionalSignalGenerator:
             # 13F
             try:
                 inst = self.inst_13f_fetcher.fetch_latest_quarter()
-                total = inst.net_gold_bullish + inst.net_gold_bearish
-                if total:
-                    scores["13f"] = (inst.net_gold_bullish - inst.net_gold_bearish) / total
+                if inst is None:
+                    logger.warning("资金流 13f 缺失，跳过评分")
+                else:
+                    total = inst.net_gold_bullish + inst.net_gold_bearish
+                    if total:
+                        scores["13f"] = (inst.net_gold_bullish - inst.net_gold_bearish) / total
             except Exception as exc:
                 logger.warning(f"资金流 13f 缺失，跳过评分 {exc}")
 

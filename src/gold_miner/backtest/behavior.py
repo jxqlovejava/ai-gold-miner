@@ -800,13 +800,13 @@ class BehavioralBacktestEngine:
 
         # 仓位匹配度
         qty_pairs = [
-            c for c in comparisons
+            (c.ai_quantity_g, c.actual_quantity_g) for c in comparisons
             if c.ai_quantity_g and c.actual_quantity_g and c.ai_quantity_g > 0
         ]
         pos_score = (
             sum(
-                1 for c in qty_pairs
-                if abs(c.ai_quantity_g - c.actual_quantity_g) / c.ai_quantity_g < 0.3
+                1 for target, actual in qty_pairs
+                if abs(target - actual) / target < 0.3
             ) / len(qty_pairs) * 100
             if qty_pairs else 0.0
         )

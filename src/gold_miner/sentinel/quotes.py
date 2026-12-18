@@ -42,6 +42,8 @@ def _read_cache(max_age: int = _CACHE_TTL) -> dict | None:
         return None
     try:
         data = json.loads(_CACHE_FILE.read_text())
+        if not isinstance(data, dict):
+            return None
         age = time.time() - data.get("ts", 0)
         if age < max_age:
             return data

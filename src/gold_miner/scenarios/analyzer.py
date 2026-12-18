@@ -157,12 +157,13 @@ class ScenarioAnalyzer:
         json_str = json_match.group(1).strip() if json_match else raw.strip()
 
         try:
-            return json.loads(json_str)
+            parsed = json.loads(json_str)
         except json.JSONDecodeError:
             try:
-                return json.loads(raw)
+                parsed = json.loads(raw)
             except json.JSONDecodeError:
                 return {"raw_response": raw, "parse_error": True}
+        return parsed if isinstance(parsed, dict) else {"parse_error": True}
 
     # ------------------------------------------------------------------
     # 响应解析
@@ -177,7 +178,7 @@ class ScenarioAnalyzer:
         raw: dict[str, Any],
     ) -> ScenarioReport:
         if raw.get("parse_error"):
-            return self._fallback_report(report_id, description, horizon, context)
+            return self._fallback_report(report_id, description, horizon, context, parse_error=True)
 
         channels = [
             ImpactChannel(
@@ -252,12 +253,20 @@ class ScenarioAnalyzer:
         description: str,
         horizon: int,
         context: dict[str, Any],
+        *,
+        parse_error: bool = False,
     ) -> ScenarioReport:
+        if parse_error:
+            message = "LLM 响应格式异常，需要有效的 JSON 对象。"
+        elif self.llm.enabled:
+            message = "LLM 已配置，但未获取有效响应，请检查接口状态。"
+        else:
+            message = "LLM未配置，无法生成情景分析。请设置 LLM_API_KEY 环境变量。"
         return ScenarioReport(
             id=report_id,
             created_at=datetime.now(),
             scenario_description=description,
             time_horizon_months=horizon,
             context_snapshot=context,
-            probability_assessment="LLM未配置，无法生成情景分析。请设置 LLM_API_KEY 环境变量。",
+            probability_assessment=message,
         )

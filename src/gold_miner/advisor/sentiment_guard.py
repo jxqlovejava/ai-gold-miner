@@ -185,12 +185,12 @@ class SentimentGuard:
             elif fear_greed <= 45:
                 sentiment = "pessimistic"
 
-        # VIX 辅助判断
-        if vix is not None:
+        # VIX 只补充缺失或中性的情绪判断，避免覆盖已有方向。
+        if sentiment == "neutral" and vix is not None:
             if vix >= 30:
                 sentiment = "fearful"
                 extreme = True
-            elif vix <= 15 and sentiment not in ("greedy", "optimistic"):
+            elif vix <= 15:
                 sentiment = "complacent"
 
         return sentiment, extreme

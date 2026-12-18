@@ -69,9 +69,9 @@ def run_doctrine(args: argparse.Namespace) -> None:
             print(f"{'='*70}")
             print(f"  思维模型 ({len(ALL_MODELS)}个)")
             print(f"{'='*70}")
-            for m in ALL_MODELS:
-                print(f"  ▸ {m.id} {m.name}")
-                print(f"     {m.key_principle}")
+            for mental_model in ALL_MODELS:
+                print(f"  ▸ {mental_model.id} {mental_model.name}")
+                print(f"     {mental_model.key_principle}")
             print()
 
             # Munger 模型库概览

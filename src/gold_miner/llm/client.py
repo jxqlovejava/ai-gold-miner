@@ -103,7 +103,10 @@ class LLMClient:
                 if isinstance(content, list):
                     for block in content:
                         if block.get("type") == "text":
-                            return block.get("text", "")
+                            text = block.get("text", "")
+                            if isinstance(text, str):
+                                return text
+                            logger.warning("LLM 文本块不是字符串，跳过该块")
                     # 无 text 块 (扩展思考模型 max_tokens 被 thinking 吃满 → stop=max_tokens):
                     # 显式记日志并返回 None, 不静默返回空串 (事故 2026-08-22 语义层误判).
                     types = [b.get("type") for b in content]
@@ -193,7 +196,7 @@ class LLMClient:
                 idx += max(end, 1)
             except json.JSONDecodeError:
                 idx += 1
-        logger.warning(f"LLM 返回无法解析的JSON: {result[:200]}")
+        logger.warning("LLM 返回无法解析的 JSON")
         return None
 
     def analyze_article(
@@ -272,11 +275,11 @@ class LLMClient:
             result = json_match.group(1).strip()
 
         try:
-            return json.loads(result)
+            parsed = json.loads(result)
         except json.JSONDecodeError:
-            # 尝试直接解析整个响应
-            try:
-                return json.loads(result)
-            except json.JSONDecodeError:
-                logger.warning(f"LLM 返回无法解析的JSON: {result[:200]}")
-                return {"raw_response": result, "parse_error": True}
+            logger.warning("LLM 返回无法解析的 JSON")
+            return {"raw_response": result, "parse_error": True}
+        if not isinstance(parsed, dict):
+            logger.warning("LLM 文章分析结果不是 JSON 对象")
+            return {"raw_response": result, "parse_error": True}
+        return parsed

@@ -422,6 +422,8 @@ class SearchEngineFetcher:
             a_tag = title_tag.find("a")
             title = a_tag.get_text(strip=True) if a_tag else title_tag.get_text(strip=True)
             url = a_tag.get("href", "") if a_tag else ""
+            if not isinstance(url, str):
+                url = ""
 
             summary_tag = result.find("p")
             summary = summary_tag.get_text(strip=True) if summary_tag else ""
@@ -452,6 +454,8 @@ class SearchEngineFetcher:
 
             title = title_tag.get_text(strip=True)
             url = title_tag.get("href", "")
+            if not isinstance(url, str):
+                url = ""
             summary = snippet_tag.get_text(strip=True) if snippet_tag else ""
 
             item = NewsItem(
@@ -503,6 +507,8 @@ class SearchEngineFetcher:
 
             title = a_tag.get_text(strip=True)
             url = a_tag.get("href", "")
+            if not isinstance(url, str):
+                url = ""
 
             # 来源
             source_tag = card.find("div", class_="source")
@@ -526,7 +532,7 @@ class SearchEngineFetcher:
         if not items:
             for a in soup.find_all("a", href=True)[:max_results * 2]:
                 href = a.get("href", "")
-                if not href.startswith("http"):
+                if not isinstance(href, str) or not href.startswith("http"):
                     continue
                 title = a.get_text(strip=True)
                 if not title or len(title) < 10:
@@ -726,7 +732,9 @@ class NewsFetcher:
         try:
             p = self._disk_cache_path
             if p.exists():
-                return json.loads(p.read_text(encoding="utf-8"))
+                cache = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(cache, dict) and all(isinstance(v, dict) for v in cache.values()):
+                    return cache
         except Exception as e:
             logger.debug(f"news 磁盘缓存读取失败: {e}")
         return {}

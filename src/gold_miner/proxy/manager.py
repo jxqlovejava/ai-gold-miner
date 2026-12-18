@@ -16,7 +16,7 @@ from loguru import logger
 from gold_miner.config import settings
 
 
-class _SharedClientWrapper:
+class SharedClient:
     """httpx.Client 连接池复用包装器.
 
     拦截 close()/__exit__(), 使多个调用方可安全使用 `with` 语法
@@ -385,7 +385,7 @@ rules:
         """SOCKS5 代理地址."""
         return f"socks5://127.0.0.1:{self.port}"
 
-    def get_client(self, **kwargs: Any) -> httpx.Client:
+    def get_client(self, **kwargs: Any) -> SharedClient:
         """获取配置了代理的 httpx Client（连接池复用, 避免每次新建TLS握手）.
 
         返回一个共享连接池的 wrapper — callers 可安全使用 `with` 语法.
@@ -401,7 +401,7 @@ rules:
 
         if self._shared_client is None:
             self._shared_client = httpx.Client(**kwargs)
-        return _SharedClientWrapper(self._shared_client)
+        return SharedClient(self._shared_client)
 
 
 # 全局单例
@@ -416,7 +416,7 @@ def get_proxy_manager() -> ProxyManager:
     return _proxy_manager
 
 
-def get_proxied_client(**kwargs: Any) -> httpx.Client:
+def get_proxied_client(**kwargs: Any) -> SharedClient:
     """获取 httpx Client（如有可用代理则自动使用）.
 
     若用户已配置 MIHOMO_SUB_URL 且代理二进制存在，会自动启动代理进程。
